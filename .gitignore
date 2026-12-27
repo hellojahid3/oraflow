@@ -1,0 +1,11 @@
+/target
+/dist
+
+# Settings and logs of the app
+oraflow.dat
+oraflow.bak
+oraflow.tmp
+*.log
+
+# Oracle dumps may hold real data and must never be committed
+*.dmp

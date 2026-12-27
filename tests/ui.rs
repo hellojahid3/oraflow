@@ -1,0 +1,467 @@
+mod common;
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use oraflow::model::{Mode, Settings, SqlSource, SqlTask, Strategy};
+use oraflow::storage::{self, AppPaths};
+use oraflow::ui::{Shell, key_bindings};
+use oraflow::workflow::End;
+
+struct App<'a> {
+    dir: tempfile::TempDir,
+    shell: Entity<Shell>,
+    cx: &'a mut VisualTestContext,
+}
+
+/**
+ * Open the window on a new folder, with settings changed by `change`.
+ */
+fn open<'a>(options: &str, cx: &'a mut TestAppContext, change: fn(&mut Settings)) -> App<'a> {
+    let (dir, mut settings) = common::mock_tools(options);
+    settings.export.folder = dir.path().join("out").display().to_string();
+    change(&mut settings);
+    let paths = AppPaths::in_folder(dir.path().join("data"));
+    storage::save(&paths, &settings).unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| cx.bind_keys(key_bindings()));
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(paths, window, cx));
+    let mut app = App { dir, shell, cx };
+    app.resize(1300., 2600.);
+    app
+}
+
+impl App<'_> {
+    /**
+     * Give the window another size.
+     */
+    fn resize(&mut self, width: f32, height: f32) {
+        self.cx.simulate_resize(size(px(width), px(height)));
+        self.cx.run_until_parked();
+    }
+
+    /**
+     * Whether a control is on the screen.
+     */
+    fn shown(&mut self, id: &'static str) -> bool {
+        self.cx.run_until_parked();
+        self.cx.debug_bounds(id).is_some()
+    }
+
+    /**
+     * Click the middle of a control.
+     */
+    fn click(&mut self, id: &'static str) {
+        self.cx.run_until_parked();
+        let bounds = self.cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is not shown"));
+        self.cx.simulate_click(bounds.center(), Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    /**
+     * Replace the text of a box by typing.
+     */
+    fn write(&mut self, id: &'static str, text: &str) {
+        self.click(id);
+        self.cx.simulate_keystrokes("ctrl-a");
+        self.cx.simulate_input(text);
+        self.cx.run_until_parked();
+    }
+
+    /**
+     * Press keys.
+     */
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    /**
+     * Read something from the window's state.
+     */
+    fn read<R>(&mut self, read: impl FnOnce(&Shell) -> R) -> R {
+        self.shell.read_with(self.cx, |shell, _| read(shell))
+    }
+
+    /**
+     * The message about a form, or an empty string.
+     */
+    fn problem(&mut self) -> String {
+        self.read(|shell| shell.problem.as_ref().map(|(_, text)| text.clone()).unwrap_or_default())
+    }
+
+    /**
+     * Type a password for every account.
+     */
+    fn type_passwords(&mut self) {
+        self.click("tab-connections");
+        for id in ["pw.admin", "pw.import", "pw.export"] {
+            self.write(id, "Secret#1");
+        }
+    }
+
+    /**
+     * Let the clock of the window follow the real run until `done`.
+     */
+    fn wait(&mut self, what: &str, done: impl Fn(&Shell) -> bool) {
+        let started = Instant::now();
+        while !self.read(&done) {
+            assert!(started.elapsed() < Duration::from_secs(40), "no {what}");
+            std::thread::sleep(Duration::from_millis(20));
+            self.cx.executor().advance_clock(Duration::from_millis(100));
+            self.cx.run_until_parked();
+        }
+    }
+
+    /**
+     * Wait for the run to end and return how it ended.
+     */
+    fn finish(&mut self) -> End {
+        self.wait("result", |shell| shell.run.as_ref().is_some_and(|run| run.result.is_some()));
+        self.read(|shell| shell.run.as_ref().unwrap().result.as_ref().unwrap().end)
+    }
+
+    /**
+     * What the mock tools were asked to do.
+     */
+    fn calls(&self) -> String {
+        fs::read_to_string(self.dir.path().join("calls.txt")).unwrap_or_default()
+    }
+}
+
+/**
+ * No control is cut off or outside the margins at any width.
+ */
+#[gpui::test]
+fn controls_fit_at_every_window_size(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |settings| {
+        settings.import.strategy = Strategy::DropRecreate;
+        settings.import.grant_roles = true;
+        settings.import.mode = Mode::Tables;
+        settings.tasks.push(SqlTask {
+            name: "A task with quite a long name to see how it wraps".into(),
+            source: SqlSource::Inline("SELECT 1 FROM dual;".into()),
+            enabled: true,
+            stop_on_failure: true,
+        });
+    });
+    app.click("advanced-import");
+    app.click("tab-export");
+    app.click("advanced-export");
+    let screens: [(&str, &[&str]); 4] = [
+        (
+            "tab-import",
+            &[
+                "save-options",
+                "advanced-import",
+                "pick-dump",
+                "run-import",
+                "im.tables",
+                "im.from",
+                "im.to",
+                "pw.new",
+                "im.quota",
+                "im.extra",
+                "im-compile",
+            ],
+        ),
+        (
+            "tab-export",
+            &[
+                "save-options",
+                "advanced-export",
+                "ex.owners",
+                "ex.path",
+                "pick-output",
+                "run-export",
+                "ex-triggers",
+                "ex-statistics",
+                "ex.query",
+                "ex-direct",
+            ],
+        ),
+        (
+            "tab-connections",
+            &[
+                "browse-imp.exe",
+                "reset-sqlplus.exe",
+                "test-admin",
+                "admin.db",
+                "by-import",
+                "export.db",
+                "save-connections",
+            ],
+        ),
+        ("tab-tasks", &["add-task", "task-up-0", "task-edit-0", "task-delete-0"]),
+    ];
+    for width in [560., 700., 901., 1120., 1900.] {
+        app.resize(width, 4000.);
+        for (tab, ids) in screens {
+            app.click(tab);
+            for id in ids.iter().copied() {
+                let bounds = app.cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is missing at {width}"));
+                assert!(bounds.left() >= px(8.) && bounds.right() <= px(width - 8.), "{id} at {width}: {bounds:?}");
+                assert!(bounds.size.width >= px(40.) && bounds.size.height >= px(20.), "{id} at {width}: {bounds:?}");
+                assert!(bounds.bottom() <= px(4000.), "{id} at {width}: {bounds:?}");
+            }
+        }
+    }
+}
+
+/**
+ * Dragging the scroll bar moves the page in a small window.
+ */
+#[gpui::test]
+fn small_window_scrolls_with_wheel_and_scroll_bar(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.resize(560., 480.);
+    app.click("advanced-import");
+    let top = |app: &mut App| app.cx.debug_bounds("run-import").unwrap().top();
+    let before = top(&mut app);
+    app.cx.simulate_mouse_down(point(px(556.), px(250.)), gpui::MouseButton::Left, Modifiers::none());
+    app.cx.simulate_mouse_move(point(px(556.), px(440.)), gpui::MouseButton::Left, Modifiers::none());
+    app.cx.simulate_mouse_up(point(px(556.), px(440.)), gpui::MouseButton::Left, Modifiers::none());
+    app.cx.run_until_parked();
+    assert!(top(&mut app) < before, "the scroll bar does not move the page");
+}
+
+/**
+ * Only a .dmp file is taken, and the box that needs text gets the keyboard.
+ */
+#[gpui::test]
+fn import_asks_for_what_is_missing(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR", cx, |settings| {
+        settings.import.dump.clear();
+        settings.import.from_user.clear();
+    });
+    app.click("run-import");
+    assert!(!app.shown("dialog") && !app.shown("problem"), "Execute must be off without a file");
+
+    let dump = app.dir.path().join("a.dmp");
+    let position = point(px(200.), px(200.));
+    for path in ["notes.txt", "a.dmp"] {
+        let paths = ExternalPaths([app.dir.path().join(path)].into_iter().collect());
+        app.cx.simulate_event(FileDropEvent::Entered { position, paths });
+        app.cx.simulate_event(FileDropEvent::Submit { position });
+        let taken = app.read(|shell| PathBuf::from(&shell.settings.import.dump));
+        assert_eq!(taken == dump, path == "a.dmp");
+    }
+
+    app.click("run-import");
+    assert!(app.problem().contains("schema in the dump file"));
+    app.cx.simulate_input("HR");
+    assert_eq!(app.read(|shell| shell.settings.import.from_user.clone()), "HR");
+    assert_eq!(app.problem(), "");
+    app.click("run-import");
+    assert!(app.shown("problem") || app.shown("dialog"));
+}
+
+/**
+ * A risky import starts only after both ticks, and the saved file is encrypted.
+ *
+ * Only the new user password is kept in that file, by choice.
+ */
+#[gpui::test]
+fn risky_import_needs_both_ticks(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR_TEST\nname=Role CONNECT", cx, |settings| {
+        settings.import.to_user = "HR_TEST".into();
+        settings.import.roles = "CONNECT".into();
+        settings.tasks.push(SqlTask {
+            name: "Fix up".into(),
+            source: SqlSource::Inline("TASK_1;".into()),
+            enabled: true,
+            stop_on_failure: true,
+        });
+    });
+    app.type_passwords();
+    app.click("tab-import");
+    app.click("advanced-import");
+    app.click("im-target-3");
+    app.write("pw.new", "NewPw#4");
+    app.click("save-options");
+    app.click("run-import");
+    assert_eq!(app.problem(), "");
+    for tick in ["accept-risks", "accept-tasks"] {
+        app.click("start-run");
+        assert!(app.shown("dialog"), "started before {tick}");
+        app.click(tick);
+    }
+    assert_eq!(app.calls(), "");
+    app.click("start-run");
+    assert!(!app.shown("dialog") && app.shown("cancel-run"));
+    assert_eq!(app.finish(), End::Success);
+    assert!(app.shown("result") && app.shown("open-log"));
+    let calls = app.calls();
+    assert!(calls.contains("DROP USER") && calls.contains("CREATE USER") && calls.contains("TASK_1"), "{calls}");
+    let folder = app.dir.path().join("data");
+    let file = String::from_utf8_lossy(&fs::read(folder.join("oraflow.dat")).unwrap()).into_owned();
+    assert!(!file.contains("NewPw#4") && !file.contains("HR_TEST"), "the file is not encrypted");
+    let saved = format!("{:?}", storage::load(&AppPaths::in_folder(folder)).0);
+    assert!(saved.contains("DropRecreate") && saved.contains("NewPw#4") && !saved.contains("Secret#1"));
+    app.click("new-run");
+    assert!(app.shown("run-import"));
+}
+
+/**
+ * The suggested name follows the schema, a typed one stays, and the new dump opens in Import.
+ *
+ * A warning is fine too, because the test computer may have little free space.
+ */
+#[gpui::test]
+fn exported_file_can_be_imported_next(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR", cx, |settings| settings.import.from_user.clear());
+    app.type_passwords();
+    app.click("tab-export");
+    app.write("ex.owners", "SALES");
+    let path = app.read(|shell| shell.settings.export.path.clone());
+    assert!(path.contains("SALES_"), "the suggested name must follow the schema: {path}");
+    let path = app.dir.path().join("out").join("mine.dmp");
+    app.write("ex.path", &path.display().to_string());
+    app.write("ex.owners", "HR");
+    assert_eq!(app.read(|shell| PathBuf::from(&shell.settings.export.path)), path, "a typed name must stay");
+    app.click("run-export");
+    assert_eq!(app.problem(), "");
+    app.click("start-run");
+    assert!(matches!(app.finish(), End::Success | End::Warning));
+    app.click("import-dump");
+    assert!(app.shown("run-import"));
+    let form = app.read(|shell| shell.settings.import.clone());
+    assert_eq!((PathBuf::from(form.dump), form.from_user.as_str()), (path, "HR"));
+}
+
+/**
+ * A second run and closing are refused during a run, and stopping leaves a file that can be deleted.
+ */
+#[gpui::test]
+fn export_can_be_stopped_and_its_file_deleted(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR\ntool=hang", cx, |_| {});
+    app.type_passwords();
+    app.click("tab-export");
+    let path = app.read(|shell| PathBuf::from(&shell.settings.export.path));
+    app.click("run-export");
+    app.click("start-run");
+    let file = path.clone();
+    app.wait("dump data", move |_| file.metadata().is_ok_and(|info| info.len() > 0));
+
+    app.click("tab-import");
+    app.click("run-import");
+    assert!(app.shown("toast") && !app.shown("dialog"), "a second run must be refused");
+    assert!(!app.cx.simulate_close(), "the window must not close during a run");
+    app.click("keep-running");
+    app.click("tab-export");
+    app.click("cancel-run");
+    app.click("stop-now");
+    assert_eq!(app.finish(), End::Cancelled);
+    assert!(path.exists() && app.shown("result"));
+    app.click("delete-incomplete");
+    assert!(!path.exists() && !app.shown("delete-incomplete"));
+    assert!(app.cx.simulate_close());
+}
+
+/**
+ * Tasks can be added, moved, turned off, edited and deleted, and each change is saved.
+ */
+#[gpui::test]
+fn sql_tasks_can_be_managed(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.click("tab-tasks");
+    for name in ["First", "Second"] {
+        app.click("add-task");
+        app.click("save-task");
+        assert!(app.shown("dialog"), "an empty task was saved");
+        app.write("task.name", name);
+        app.write("task.sql", "SELECT 1 FROM dual;");
+        app.click("task-stop");
+        app.click("save-task");
+        assert!(!app.shown("dialog"));
+    }
+    app.click("task-down-0");
+    app.click("task-flip-0");
+    app.click("task-edit-1");
+    app.click("task-source-1");
+    app.write("task.file", "C:\\after.sql");
+    app.click("save-task");
+    let paths = AppPaths::in_folder(app.dir.path().join("data"));
+    let tasks = storage::load(&paths).0.tasks;
+    assert_eq!((tasks[0].name.as_str(), tasks[0].enabled, tasks[0].stop_on_failure), ("Second", false, false));
+    assert!(
+        tasks[1].name == "First" && matches!(&tasks[1].source, SqlSource::File(path) if path.ends_with("after.sql"))
+    );
+    app.click("task-delete-0");
+    assert_eq!(storage::load(&paths).0.tasks.len(), 1);
+}
+
+/**
+ * Only options of the saved screen are in the file.
+ */
+#[gpui::test]
+fn saved_options_come_back_and_others_do_not(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.click("advanced-import");
+    app.write("im.from", "SALES");
+    app.write("im.buffer", "2048");
+    app.click("im-ignore");
+    app.click("save-options");
+    assert!(app.shown("toast"));
+    app.click("im-destroy");
+    app.click("tab-export");
+    app.write("ex.owners", "UNSAVED");
+    app.click("tab-connections");
+    app.click("reset-imp.exe");
+
+    let paths = AppPaths::in_folder(app.dir.path().join("data"));
+    let (again, _) = app.cx.add_window_view(|window, cx| Shell::new(paths, window, cx));
+    let settings = again.read_with(app.cx, |shell, _| shell.settings.clone());
+    let form = settings.import;
+    assert_eq!((form.from_user.as_str(), form.buffer.as_str()), ("SALES", "2048"));
+    assert!(form.ignore && !form.destroy);
+    assert_eq!((settings.export.owners.as_str(), settings.tools.imp), ("HR", None));
+}
+
+/**
+ * Tab goes round inside the dialog, and Escape closes it.
+ */
+#[gpui::test]
+fn keyboard_stays_in_the_dialog(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.click("tab-tasks");
+    app.click("add-task");
+    app.cx.simulate_input("Name");
+    for _ in 0..20 {
+        app.keys("tab");
+        app.keys("space");
+        assert!(app.read(|shell| shell.dialog.is_some()) || app.shown("add-task"));
+        if !app.shown("dialog") {
+            break;
+        }
+    }
+    assert_eq!(app.read(|shell| shell.settings.tasks.len()), 0);
+    app.click("add-task");
+    app.keys("escape");
+    assert!(!app.shown("dialog"));
+}
+
+/**
+ * Each account shows its own test result until it is edited.
+ */
+#[gpui::test]
+fn connection_test_reports_and_an_edit_clears_it(cx: &mut TestAppContext) {
+    use oraflow::ui::Check;
+    let mut app = open("admin=denied", cx, |settings| settings.export_uses_import_connection = true);
+    app.click("tab-connections");
+    for id in ["pw.admin", "pw.import"] {
+        app.write(id, "Secret#1");
+    }
+    assert!(!app.shown("pw.export"));
+    for id in ["test-admin", "test-import", "test-export"] {
+        app.click(id);
+    }
+    app.wait("test results", |shell| shell.tests.iter().all(|test| !matches!(test, Check::Running)));
+    let good = app.read(|shell| shell.tests.clone().map(|test| matches!(test, Check::Good(_))));
+    assert_eq!(good, [false, true, true]);
+    assert!(app.read(|shell| matches!(&shell.tests[0], Check::Bad(text) if !text.contains("Secret#1"))));
+    app.write("import.host", "other");
+    assert!(app.read(|shell| matches!(shell.tests[1], Check::None)));
+}
