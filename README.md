@@ -16,6 +16,8 @@ anything risky, and shows each step while it runs.
 | ![Import screen with a dump file and the planned steps](docs/screenshots/import.png) | ![Dialog that asks to confirm dropping a user and running SQL](docs/screenshots/confirm.png) |
 | **Follow every step** | **Export** |
 | ![Finished import with the time of each step](docs/screenshots/run.png) | ![Export screen with the file name and free disk space](docs/screenshots/export.png) |
+| **Profiles** | **SQL after the import** |
+| ![Profiles screen with one profile in use](docs/screenshots/profiles.png) | ![Post script screen with a SQL task](docs/screenshots/script.png) |
 
 The screenshots use demo data and mock Oracle tools. The app follows the light or dark theme of Windows.
 
