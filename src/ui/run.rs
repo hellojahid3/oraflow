@@ -11,7 +11,7 @@ use gpui::{
 use super::dialogs::Dialog;
 use super::shell::{Shell, heading};
 use super::theme::{MONO, Palette, RADIUS};
-use super::widgets::{Look, Mark, Tone, any, button, card, group, note, progress, step_row};
+use super::widgets::{self, Look, Mark, Tone, any, button, card, group, note, progress, step_row, with_icon};
 use crate::model::Mode;
 use crate::workflow::export::{delete_incomplete, size_text};
 use crate::workflow::{self, End, Event, Kind, RunResult, Status, import};
@@ -200,7 +200,7 @@ impl Shell {
         let buttons = match &run.result {
             None => vec![any(button(
                 "cancel-run",
-                format!("Cancel {}", label.to_lowercase()),
+                with_icon(widgets::STOP, format!("Cancel {}", label.to_lowercase())),
                 Look::Danger,
                 !stopping,
                 p,
@@ -210,14 +210,22 @@ impl Shell {
             Some(result) => {
                 let log = result.log.clone();
                 vec![
-                    any(button("open-log", "Open log folder", Look::Plain, log.is_some(), p, cx, move |_, _, cx| {
-                        if let Some(log) = &log {
-                            cx.reveal_path(log);
-                        }
-                    })),
+                    any(button(
+                        "open-log",
+                        with_icon(widgets::FOLDER, "Open log folder"),
+                        Look::Plain,
+                        log.is_some(),
+                        p,
+                        cx,
+                        move |_, _, cx| {
+                            if let Some(log) = &log {
+                                cx.reveal_path(log);
+                            }
+                        },
+                    )),
                     any(button(
                         "new-run",
-                        format!("New {}", label.to_lowercase()),
+                        with_icon(widgets::PLUS, format!("New {}", label.to_lowercase())),
                         Look::Primary,
                         true,
                         p,
@@ -294,12 +302,20 @@ impl Shell {
                         .flex_wrap()
                         .gap(px(8.))
                         .pt(px(4.))
-                        .child(button("open-dump", "Open folder", Look::Plain, true, p, cx, move |_, _, cx| {
-                            cx.reveal_path(&shown);
-                        }))
+                        .child(button(
+                            "open-dump",
+                            with_icon(widgets::FOLDER, "Open folder"),
+                            Look::Plain,
+                            true,
+                            p,
+                            cx,
+                            move |_, _, cx| {
+                                cx.reveal_path(&shown);
+                            },
+                        ))
                         .child(button(
                             "import-dump",
-                            "Import this file",
+                            with_icon(widgets::IMPORT, "Import this file"),
                             Look::Primary,
                             true,
                             p,
@@ -317,7 +333,7 @@ impl Shell {
                 .child(format!("{} cannot be used for an import.", names.join(", ")))
                 .child(div().flex().pt(px(4.)).child(button(
                     "delete-incomplete",
-                    "Delete incomplete file",
+                    with_icon(widgets::TRASH, "Delete incomplete file"),
                     Look::Plain,
                     true,
                     p,

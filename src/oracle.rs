@@ -245,6 +245,15 @@ impl SqlOutcome {
     }
 
     /**
+     * The last lines SQL*Plus printed, for a message about an unexpected answer.
+     */
+    pub fn tail(&self) -> String {
+        let lines = self.lines.iter().map(|line| line.trim());
+        let lines: Vec<_> = lines.filter(|line| !line.is_empty() && *line != END_MARKER).collect();
+        lines[lines.len().saturating_sub(3)..].join(" ")
+    }
+
+    /**
      * Turn a failed script into an error.
      */
     pub fn into_result(self) -> Result<Self> {
@@ -271,6 +280,7 @@ pub fn no_login_script(folder: &Path) -> Result<()> {
 
 /**
  * Run a script in SQL*Plus. The logon and the SQL go only through stdin.
+ * SERVEROUTPUT is set after the logon, because it belongs to the database session.
  * `restricted` is for this app's own SQL: `login.sql` is not read, and no
  * other script or program can be started.
  */
@@ -285,9 +295,9 @@ pub fn run_sql(
 ) -> Result<SqlOutcome> {
     let script = format!(
         "SET ECHO OFF\nSET DEFINE OFF\nSET VERIFY OFF\nSET HEADING OFF\nSET PAGESIZE 0\n\
-         SET LINESIZE 2000\nSET TRIMOUT ON\nSET SQLBLANKLINES ON\nSET SERVEROUTPUT ON\n\
+         SET LINESIZE 2000\nSET TRIMOUT ON\nSET SQLBLANKLINES ON\n\
          WHENEVER OSERROR EXIT FAILURE ROLLBACK\nWHENEVER SQLERROR EXIT FAILURE ROLLBACK\n\
-         CONNECT {}\n{body}\nPROMPT {END_MARKER}\nEXIT SUCCESS\n",
+         CONNECT {}\nSET SERVEROUTPUT ON\n{body}\nPROMPT {END_MARKER}\nEXIT SUCCESS\n",
         logon.expose()
     );
     let outcome = process::run(

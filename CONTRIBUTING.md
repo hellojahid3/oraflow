@@ -23,7 +23,8 @@ point a test at a real Oracle database.**
 | `src/oracle.rs`, `src/process.rs` | Finding and running the Oracle tools |
 | `src/validate.rs` | Checks for every value that reaches SQL, a parameter file or a path |
 | `src/redact.rs`, `src/secret.rs` | Keeping passwords out of the output and logs |
-| `src/storage.rs`, `src/protect.rs`, `src/credentials.rs` | Encrypted settings and saved passwords |
+| `src/profiles.rs`, `src/storage.rs`, `src/protect.rs` | Profiles in the encrypted settings file |
+| `src/credentials.rs` | Passwords that version 0.1.0 kept in Windows |
 | `src/ui/` | The window |
 | `tests/` | Whole runs and window tests |
 

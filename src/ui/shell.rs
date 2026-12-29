@@ -12,10 +12,10 @@ use super::dialogs::Dialog;
 use super::run::RunView;
 use super::text_field::{self, Edited, TextField};
 use super::theme::{EDGE, GAP, Palette, RADIUS};
-use super::widgets::{self, Look, Mark, Scroller, Tone, any, button, icon, note, small, step_row};
-use crate::credentials;
+use super::widgets::{self, Look, Mark, Scroller, Tone, any, button, icon, note, small, step_row, with_icon};
 use crate::model::{Mode, Settings};
 use crate::oracle::Tool;
+use crate::profiles::Profiles;
 use crate::secret::Secret;
 use crate::storage::{self, AppPaths};
 use crate::workflow::import::{self, DumpInfo};
@@ -40,6 +40,7 @@ pub enum View {
     Export,
     Connections,
     Tasks,
+    Profiles,
 }
 
 type Slot = fn(&mut Settings) -> &mut String;
@@ -63,6 +64,7 @@ const FIELDS: &[(&str, &str, &str, Slot)] = &[
     ("ex.owners", "Schemas to export, separated by commas", "HR, SALES", |s| &mut s.export.owners),
     ("ex.tables", "Tables to export as SCHEMA.TABLE, separated by commas", "HR.EMPLOYEES", |s| &mut s.export.tables),
     ("ex.path", "Save dump file as", "D:\\OracleDumps\\HR.dmp", |s| &mut s.export.path),
+    ("ex.prefix", "Export file name prefix", "Schema name", |s| &mut s.export.prefix),
     ("ex.buffer", "Buffer size in bytes (BUFFER)", "1048576", |s| &mut s.export.buffer),
     ("ex.feedback", "Show progress every N rows (FEEDBACK)", "10000", |s| &mut s.export.feedback),
     ("ex.size", "Split dump into files of (FILESIZE)", "2GB", |s| &mut s.export.file_size),
@@ -83,16 +85,10 @@ const FIELDS: &[(&str, &str, &str, Slot)] = &[
 ];
 
 /**
- * Logon password boxes. Their text goes only to Credential Manager and to a run.
+ * Logon password boxes, in the order of the accounts. Their text goes only to the encrypted file and to a run.
  */
-const PASSWORDS: &[(&str, &str)] =
+pub const PASSWORDS: &[(&str, &str)] =
     &[("pw.admin", "SYS password"), ("pw.import", "Import user password"), ("pw.export", "Export user password")];
-
-/**
- * Accounts with a saved password: its key, and the text box for it.
- */
-pub const SAVED: [(&str, &str); 3] =
-    [(credentials::ADMIN, "pw.admin"), (credentials::IMPORT, "pw.import"), (credentials::EXPORT, "pw.export")];
 
 #[derive(Clone, Default)]
 pub enum Check {
@@ -112,7 +108,7 @@ pub struct Shell {
     /**
      * What the settings file holds. Other changes last until the app closes.
      */
-    saved: Settings,
+    pub profiles: Profiles,
     fields: HashMap<&'static str, Entity<TextField>>,
     pub view: View,
     pub advanced_import: bool,
@@ -154,14 +150,14 @@ impl Shell {
      * Load the settings, make every text box and start the first checks.
      */
     pub fn new(paths: AppPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (settings, warning) = storage::load(&paths);
+        let (profiles, warning) = storage::load(&paths);
         let names = cx.text_system().all_font_names();
         let modern = "Segoe UI Variable Text";
         let font = if names.iter().any(|name| name == modern) { modern } else { "Segoe UI" };
         let mut shell = Self {
             paths,
-            saved: settings.clone(),
-            settings,
+            settings: profiles.current().settings.clone(),
+            profiles,
             fields: HashMap::new(),
             view: View::Import,
             advanced_import: false,
@@ -200,6 +196,7 @@ impl Shell {
             shell.fields.insert(key, field);
         }
         for (key, field) in [
+            ("profile.name", cx.new(|cx| TextField::new("Profile name", "ERP live", cx))),
             ("task.name", cx.new(|cx| TextField::new("Task name", "", cx))),
             ("task.file", cx.new(|cx| TextField::new("SQL file path", "D:\\Scripts\\after_import.sql", cx))),
             ("task.sql", cx.new(|cx| TextField::new("SQL to run", "", cx).lines())),
@@ -287,11 +284,11 @@ impl Shell {
     }
 
     /**
-     * Mark the password boxes that have a password saved in Windows.
+     * Mark the password boxes that have a saved password.
      */
     pub fn show_saved_passwords(&mut self, cx: &mut Context<Self>) {
-        for (key, field) in SAVED {
-            let saved = credentials::load(key).is_ok_and(|password| password.is_some());
+        for (index, (field, _)) in PASSWORDS.iter().enumerate() {
+            let saved = self.profiles.current().passwords.get(index).is_some();
             let hint = if saved { "Saved password" } else { "" };
             self.fields[field].update(cx, |field, cx| field.set_placeholder(hint, cx));
         }
@@ -309,7 +306,7 @@ impl Shell {
                     path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
                 self.check_space(cx);
             }
-            "ex.owners" | "ex.tables" => self.suggest_name(cx),
+            "ex.owners" | "ex.tables" | "ex.prefix" => self.suggest_name(cx),
             _ => {}
         }
         for (index, account) in ["admin", "import", "export"].into_iter().enumerate() {
@@ -404,6 +401,7 @@ impl Shell {
     pub fn check_tool(&mut self, index: usize, cx: &mut Context<Self>) {
         self.tools[index] = Check::Running;
         let tools = self.settings.tools.clone();
+        let asked = tools.clone();
         let work = cx.background_spawn(async move {
             let tool = [Tool::Imp, Tool::Exp, Tool::SqlPlus][index];
             match tool.resolve(&tools) {
@@ -418,8 +416,10 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             this.update(cx, |shell, cx| {
-                shell.tools[index] = result;
-                cx.notify();
+                if shell.settings.tools == asked {
+                    shell.tools[index] = result;
+                    cx.notify();
+                }
             })
             .ok();
         })
@@ -427,43 +427,65 @@ impl Shell {
     }
 
     /**
-     * The typed password, or the one saved in Windows.
+     * The typed password, or the saved one.
      */
-    pub fn password(&self, index: usize, cx: &App) -> Result<Option<Secret>> {
-        let (key, field) = SAVED[index];
-        let field = self.fields[field].read(cx);
-        if field.text().is_empty() { credentials::load(key) } else { Ok(Some(Secret::new(field.text()))) }
+    pub fn password(&self, index: usize, cx: &App) -> Option<Secret> {
+        let field = self.fields[PASSWORDS[index].0].read(cx);
+        if field.text().is_empty() {
+            self.profiles.current().passwords.get(index)
+        } else {
+            Some(Secret::new(field.text()))
+        }
     }
 
     /**
-     * Move typed passwords into Windows Credential Manager. Empty boxes keep the saved one.
+     * Save a part of the settings as `save_part` does, together with the typed passwords.
+     * Empty boxes keep the saved password.
      */
-    pub fn save_passwords(&mut self, cx: &mut Context<Self>) -> bool {
-        for (key, field) in SAVED {
+    pub fn save_with_passwords(&mut self, copy: fn(&mut Settings, &Settings), cx: &mut Context<Self>) -> bool {
+        let mut next = self.profiles.clone();
+        let profile = next.current_mut();
+        copy(&mut profile.settings, &self.settings);
+        for (index, (field, _)) in PASSWORDS.iter().enumerate() {
             let password = Secret::new(self.text(field, cx));
-            if password.expose().is_empty() {
-                continue;
+            if !password.expose().is_empty() {
+                *profile.passwords.slot(index) = password;
             }
-            if let Err(error) = credentials::save(key, &password) {
-                self.say(format!("{error:#}"), cx);
-                return false;
-            }
-            self.set_text(field, "", cx);
         }
-        self.show_saved_passwords(cx);
+        if !self.save_profiles(next, cx) {
+            return false;
+        }
+        self.clear_passwords(cx);
         true
     }
 
     /**
-     * Save one part of the settings. `copy` takes it from the current settings,
+     * Empty the password boxes and mark those with a saved password.
+     */
+    pub fn clear_passwords(&mut self, cx: &mut Context<Self>) {
+        for (field, _) in PASSWORDS {
+            self.set_text(field, "", cx);
+        }
+        self.show_saved_passwords(cx);
+    }
+
+    /**
+     * Save one part of the settings in the profile in use. `copy` takes it from the current settings,
      * so that unsaved changes on other screens stay out of the file.
      */
     pub fn save_part(&mut self, copy: fn(&mut Settings, &Settings), cx: &mut Context<Self>) -> bool {
-        let mut next = self.saved.clone();
-        copy(&mut next, &self.settings);
+        let mut next = self.profiles.clone();
+        copy(&mut next.current_mut().settings, &self.settings);
+        self.save_profiles(next, cx)
+    }
+
+    /**
+     * Write all profiles to the settings file.
+     */
+    pub fn save_profiles(&mut self, next: Profiles, cx: &mut Context<Self>) -> bool {
         let result = storage::save(&self.paths, &next);
         match &result {
-            Ok(()) => self.saved = next,
+            Ok(()) => self.profiles = next,
             Err(error) => self.say(format!("{error:#}"), cx),
         }
         result.is_ok()
@@ -533,9 +555,9 @@ impl Shell {
         Ok(Job {
             settings: self.settings.clone(),
             passwords: Passwords {
-                admin: self.password(0, cx)?,
-                import: self.password(1, cx)?,
-                export: self.password(2, cx)?,
+                admin: self.password(0, cx),
+                import: self.password(1, cx),
+                export: self.password(2, cx),
                 new_user: (!new_user.is_empty()).then(|| Secret::new(new_user.clone())),
             },
             confirmation: match kind {
@@ -569,7 +591,7 @@ impl Shell {
     /**
      * Switch to another screen, scrolled to the top.
      */
-    fn show(&mut self, view: View, cx: &mut Context<Self>) {
+    pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         self.menu = None;
         self.scroll = Scroller::default();
@@ -616,7 +638,7 @@ impl Shell {
         p: Palette,
         window: &Window,
     ) -> AnyElement {
-        let stack = |cards: Vec<AnyElement>| div().flex().flex_col().gap(GAP).pb(px(24.)).children(cards);
+        let stack = |cards: Vec<AnyElement>| div().flex().flex_col().gap(GAP).pb(EDGE).children(cards);
         let body = match side {
             Some(side) if wide(window) => div()
                 .flex_1()
@@ -700,6 +722,7 @@ impl Shell {
             ("tab-export", View::Export, "Export", widgets::EXPORT, Some(Kind::Export)),
             ("tab-connections", View::Connections, "Connections", widgets::PLUG, None),
             ("tab-tasks", View::Tasks, "Post script", widgets::SCRIPT, None),
+            ("tab-profiles", View::Profiles, "Profiles", widgets::FOLDER, None),
         ] {
             let on = self.view == view;
             let running = kind.is_some() && self.running() == kind;
@@ -714,9 +737,9 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .h(px(32.))
-                    .px(px(12.))
+                    .px(px(8.))
                     .rounded(RADIUS)
                     .border_1()
                     .border_color(gpui::transparent_black())
@@ -777,8 +800,9 @@ pub fn advanced_button(
     cx: &mut Context<Shell>,
     flip: fn(&mut Shell),
 ) -> AnyElement {
-    let label = if shown { "Hide advanced options" } else { "Show advanced options" };
-    any(button(id, label, Look::Plain, true, p, cx, move |shell, _, cx| {
+    let (shape, label) =
+        if shown { (widgets::LESS, "Hide advanced options") } else { (widgets::CHEVRON, "Show advanced options") };
+    any(button(id, with_icon(shape, label), Look::Plain, true, p, cx, move |shell, _, cx| {
         flip(shell);
         cx.notify();
     })
@@ -789,11 +813,19 @@ pub fn advanced_button(
  * The button that keeps the options of a screen for the next time.
  */
 pub fn save_button(p: Palette, cx: &mut Context<Shell>, copy: fn(&mut Settings, &Settings)) -> AnyElement {
-    any(button("save-options", "Save options", Look::Plain, true, p, cx, move |shell, _, cx| {
-        if shell.save_part(copy, cx) {
-            shell.say("Options saved. They will be filled in next time.", cx);
-        }
-    }))
+    any(button(
+        "save-options",
+        with_icon(widgets::SAVE, "Save options"),
+        Look::Plain,
+        true,
+        p,
+        cx,
+        move |shell, _, cx| {
+            if shell.save_part(copy, cx) {
+                shell.say("Options saved. They will be filled in next time.", cx);
+            }
+        },
+    ))
 }
 
 impl Render for Shell {
@@ -810,6 +842,7 @@ impl Render for Shell {
             View::Export => self.export_page(p, window, cx),
             View::Connections => self.connections_page(p, window, cx),
             View::Tasks => self.tasks_page(p, window, cx),
+            View::Profiles => self.profiles_page(p, window, cx),
         };
         let dialog = self.dialog_view(p, cx).map(|content| {
             div()

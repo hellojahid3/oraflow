@@ -1,13 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use oraflow::storage::AppPaths;
+use oraflow::storage::{self, AppPaths};
 use oraflow::ui::{Shell, key_bindings};
+use oraflow::{credentials, elevate};
 
 /**
  * Open the one window at its fixed size and quit when it is closed.
+ * Without administrator rights, a copy that has them takes over, unless the user says no to Windows.
  */
 fn main() {
+    if elevate::start_as_admin() {
+        return;
+    }
+    let old =
+        storage::move_passwords(&AppPaths::discover(), credentials::OLD_KEYS, credentials::load, credentials::delete);
+    if let Err(error) = old {
+        eprintln!("The saved passwords could not be moved: {error:#}");
+    }
     gpui_platform::application().run(|cx: &mut App| {
         cx.bind_keys(key_bindings());
         cx.on_window_closed(|cx, _| {

@@ -191,6 +191,10 @@ pub struct ExportForm {
     pub folder: String,
     #[serde(skip)]
     pub path: String,
+    /**
+     * Start of the suggested file name. Empty uses the schema.
+     */
+    pub prefix: String,
     pub rows: bool,
     pub indexes: bool,
     pub constraints: bool,
@@ -219,6 +223,7 @@ impl Default for ExportForm {
             tables: String::new(),
             folder: String::new(),
             path: String::new(),
+            prefix: String::new(),
             rows: true,
             indexes: true,
             constraints: true,

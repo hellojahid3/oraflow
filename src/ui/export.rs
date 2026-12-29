@@ -4,9 +4,11 @@ use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 
 use super::shell::{Shell, advanced_button, heading, save_button};
 use super::theme::{GAP, Palette};
-use super::widgets::{Look, Tone, any, button, card, facts, group, note, progress, segments, select, small, toggle};
+use super::widgets::{
+    self, Look, Tone, any, button, card, facts, group, note, progress, segments, select, small, toggle, with_icon,
+};
 use crate::model::{Mode, Statistics};
-use crate::workflow::export::size_text;
+use crate::workflow::export::{size_text, suggested_path};
 use crate::workflow::{Kind, LOW_SPACE};
 
 const STATISTICS: [Statistics; 3] = [Statistics::None, Statistics::Estimate, Statistics::Compute];
@@ -36,15 +38,31 @@ impl Shell {
                     .items_end()
                     .gap(px(8.))
                     .child(div().flex_1().min_w_0().child(self.field("ex.path")))
-                    .child(button("pick-output", "Browse", Look::Plain, true, p, cx, Self::pick_output)),
+                    .child(button(
+                        "pick-output",
+                        with_icon(widgets::FOLDER, "Browse"),
+                        Look::Plain,
+                        true,
+                        p,
+                        cx,
+                        Self::pick_output,
+                    )),
             )
             .children(self.space_bar(p))
             .children(self.problem_note(Kind::Export, p))
             .child(
                 div().flex().child(
-                    button("run-export", "Execute export", Look::Primary, ready, p, cx, |shell, window, cx| {
-                        shell.request_run(Kind::Export, window, cx);
-                    })
+                    button(
+                        "run-export",
+                        with_icon(widgets::PLAY, "Execute export"),
+                        Look::Primary,
+                        ready,
+                        p,
+                        cx,
+                        |shell, window, cx| {
+                            shell.request_run(Kind::Export, window, cx);
+                        },
+                    )
                     .min_w(px(140.)),
                 ),
             );
@@ -156,7 +174,7 @@ impl Shell {
         let statistics = select(
             "ex-statistics",
             "Optimizer statistics (STATISTICS)",
-            &["NONE", "ESTIMATE", "COMPUTE"],
+            ["NONE", "ESTIMATE", "COMPUTE"],
             current,
             self.menu == Some("ex-statistics"),
             p,
@@ -164,8 +182,12 @@ impl Shell {
             |s, index, _| s.settings.export.statistics = STATISTICS[index],
         );
         let more = ["ex.buffer", "ex.feedback", "ex.size", "ex.query", "ex.log", "ex.extra"].map(|key| self.field(key));
+        let example = Path::new(&suggested_path(form)).file_name().unwrap_or_default().to_string_lossy().into_owned();
         any(card(p)
-            .child(group("Include", true))
+            .child(group("Export file options", true))
+            .child(self.field("ex.prefix"))
+            .child(small(format!("Suggested name: {example}"), p))
+            .child(group("Include", false))
             .child(
                 div().flex().flex_wrap().gap(GAP).children([left, right].map(|column| column.flex_1().min_w(px(240.)))),
             )

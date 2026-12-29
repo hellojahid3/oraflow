@@ -95,11 +95,17 @@ fn transfer(mock: &Mock, args: &[String], kind: &str) {
 
 /**
  * Stand in for sqlplus.exe: read the script from stdin and print the configured answers.
+ * They are lost unless SERVEROUTPUT is set after the logon.
  */
 fn sqlplus(mock: &Mock, args: &[String]) {
     if args == ["-V"] {
         println!("SQL*Plus: Release 11.2.0.4.0 Production");
         return;
+    }
+    if mock.on("sqlplus=blocked") {
+        println!("SP2-1503: Unable to initialize Oracle call interface");
+        println!("SP2-0152: ORACLE may not be functioning properly");
+        std::process::exit(1);
     }
     mock.record(&format!("sqlplus args: {}", args.join(" ")));
     let mut script = String::new();
@@ -115,6 +121,11 @@ fn sqlplus(mock: &Mock, args: &[String]) {
         if let Some(at) = script.find(word) {
             mock.record(&format!("sql: {}", script[at..].lines().next().unwrap()));
         }
+    }
+    let session = script.split_once(logon).unwrap().1;
+    if mock.on("silent") || !session.contains("SET SERVEROUTPUT ON") {
+        println!("ORAFLOW_END");
+        return;
     }
     if script.contains("ORAFLOW_DB=") {
         println!("ORAFLOW_DB={}", if admin && mock.on("admin=other") { "OTHER/H/X" } else { "TEST/H/X" });

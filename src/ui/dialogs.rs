@@ -1,8 +1,9 @@
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
+use super::profiles::Next;
 use super::shell::Shell;
 use super::theme::{GAP, Palette};
-use super::widgets::{Look, Tone, any, button, facts, labelled, note, segments, small, tick, toggle};
+use super::widgets::{self, Look, Tone, any, button, facts, labelled, note, segments, small, tick, toggle, with_icon};
 use crate::model::Mode;
 use crate::workflow::{Job, Kind, import};
 
@@ -17,6 +18,21 @@ pub enum Dialog {
         tasks: bool,
     },
     Stop,
+    /**
+     * Rename the profile at `index`, or name a new one when it is `None`.
+     * `copy` is the profile that the new one starts from. `problem` says why a name was refused.
+     */
+    ProfileName {
+        index: Option<usize>,
+        copy: Option<usize>,
+        problem: Option<String>,
+    },
+    DeleteProfile(usize),
+    ResetProfile(usize),
+    /**
+     * The profile in use has unsaved changes. `Next` is done after the answer.
+     */
+    Unsaved(Next),
     Task {
         index: Option<usize>,
         from_file: bool,
@@ -28,7 +44,7 @@ pub enum Dialog {
 /**
  * A dialog title.
  */
-fn title(text: impl Into<SharedString>) -> AnyElement {
+pub fn title(text: impl Into<SharedString>) -> AnyElement {
     any(div().text_size(px(18.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child(text.into()))
 }
 
@@ -38,8 +54,14 @@ impl Shell {
      */
     pub fn dialog_view(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let parts = match self.dialog.as_ref()? {
-            Dialog::Confirm { kind, job, risks, tasks } => confirm(*kind, job, *risks, *tasks, p, cx),
+            Dialog::Confirm { kind, job, risks, tasks } => {
+                confirm(*kind, job, &self.profiles.current().name, *risks, *tasks, p, cx)
+            }
             Dialog::Stop => self.stop_question(p, cx),
+            Dialog::ProfileName { index, copy, problem } => self.profile_editor(*index, *copy, problem.clone(), p, cx),
+            Dialog::DeleteProfile(index) => self.delete_question(*index, p, cx),
+            Dialog::ResetProfile(index) => self.reset_question(*index, p, cx),
+            Dialog::Unsaved(next) => self.unsaved_question(*next, p, cx),
             Dialog::Task { index, from_file, enabled, stop } => {
                 self.task_editor(index.is_some(), *from_file, *enabled, *stop, p, cx)
             }
@@ -63,14 +85,22 @@ impl Shell {
         vec![
             title(format!("Stop this {name}?")),
             any(text),
-            buttons([
+            buttons(vec![
                 any(button("keep-running", "Keep running", Look::Primary, true, p, cx, |s, window, cx| {
                     s.close_dialog(window, cx);
                 })),
-                any(button("stop-now", "Stop now", Look::Danger, true, p, cx, |s, window, cx| {
-                    s.stop_run();
-                    s.close_dialog(window, cx);
-                })),
+                any(button(
+                    "stop-now",
+                    with_icon(widgets::STOP, "Stop now"),
+                    Look::Danger,
+                    true,
+                    p,
+                    cx,
+                    |s, window, cx| {
+                        s.stop_run();
+                        s.close_dialog(window, cx);
+                    },
+                )),
             ]),
         ]
     }
@@ -104,19 +134,20 @@ impl Shell {
             )),
         ];
         if from_file {
-            let browse = button("pick-sql", "Browse", Look::Plain, true, p, cx, |_, window, cx| {
-                let dialog = rfd::AsyncFileDialog::new()
-                    .set_title("Choose a SQL file")
-                    .add_filter("SQL script", &["sql"])
-                    .set_parent(window);
-                cx.spawn(async move |this, cx| {
-                    if let Some(file) = dialog.pick_file().await {
-                        let path = file.path().display().to_string();
-                        this.update(cx, |shell, cx| shell.set_text("task.file", &path, cx)).ok();
-                    }
-                })
-                .detach();
-            });
+            let browse =
+                button("pick-sql", with_icon(widgets::FOLDER, "Browse"), Look::Plain, true, p, cx, |_, window, cx| {
+                    let dialog = rfd::AsyncFileDialog::new()
+                        .set_title("Choose a SQL file")
+                        .add_filter("SQL script", &["sql"])
+                        .set_parent(window);
+                    cx.spawn(async move |this, cx| {
+                        if let Some(file) = dialog.pick_file().await {
+                            let path = file.path().display().to_string();
+                            this.update(cx, |shell, cx| shell.set_text("task.file", &path, cx)).ok();
+                        }
+                    })
+                    .detach();
+                });
             let path = div().flex_1().min_w_0().child(labelled("SQL file path", self.input("task.file")));
             parts.push(any(div().flex().items_end().gap(px(8.)).child(path).child(browse)));
         } else {
@@ -137,9 +168,17 @@ impl Shell {
             }
         })));
         let ready = self.drafted_task(cx).is_some();
-        parts.push(buttons([
+        parts.push(buttons(vec![
             cancel(p, cx),
-            any(button("save-task", "Save task", Look::Primary, ready, p, cx, |s, window, cx| s.save_task(window, cx))),
+            any(button(
+                "save-task",
+                with_icon(widgets::SAVE, "Save task"),
+                Look::Primary,
+                ready,
+                p,
+                cx,
+                |s, window, cx| s.save_task(window, cx),
+            )),
         ]));
         parts
     }
@@ -148,14 +187,14 @@ impl Shell {
 /**
  * The button that closes the dialog without doing anything.
  */
-fn cancel(p: Palette, cx: &mut Context<Shell>) -> AnyElement {
+pub fn cancel(p: Palette, cx: &mut Context<Shell>) -> AnyElement {
     any(button("dialog-cancel", "Cancel", Look::Plain, true, p, cx, |s, window, cx| s.close_dialog(window, cx)))
 }
 
 /**
- * The two buttons at the bottom of a dialog.
+ * The buttons at the bottom of a dialog.
  */
-fn buttons(buttons: [AnyElement; 2]) -> AnyElement {
+pub fn buttons(buttons: Vec<AnyElement>) -> AnyElement {
     any(div().flex().flex_wrap().justify_end().gap(px(8.)).children(buttons))
 }
 
@@ -165,6 +204,7 @@ fn buttons(buttons: [AnyElement; 2]) -> AnyElement {
 fn confirm(
     kind: Kind,
     job: &Job,
+    profile: &str,
     risks_ok: bool,
     tasks_ok: bool,
     p: Palette,
@@ -189,6 +229,7 @@ fn confirm(
             parts.push(title(format!("Import into {target}?")));
             parts.push(any(facts(
                 vec![
+                    ("Profile", profile.to_string()),
                     ("Dump file", form.dump.clone()),
                     ("Target schema", target),
                     ("Database", settings.import_connection.label()),
@@ -209,6 +250,7 @@ fn confirm(
             parts.push(title("Export this data?"));
             parts.push(any(facts(
                 vec![
+                    ("Profile", profile.to_string()),
                     ("Database", source.label()),
                     ("Export user", source.user.clone()),
                     ("Export", what),
@@ -243,9 +285,11 @@ fn confirm(
     let ready = (risks.is_empty() || risks_ok) && (tasks.is_empty() || tasks_ok);
     let look = if risks.is_empty() { Look::Primary } else { Look::Danger };
     let label = if kind == Kind::Import { "Import now" } else { "Export now" };
-    parts.push(buttons([
+    parts.push(buttons(vec![
         cancel(p, cx),
-        any(button("start-run", label, look, ready, p, cx, |s, window, cx| s.start_run(window, cx))),
+        any(button("start-run", with_icon(widgets::PLAY, label), look, ready, p, cx, |s, window, cx| {
+            s.start_run(window, cx)
+        })),
     ]));
     parts
 }

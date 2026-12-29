@@ -1,7 +1,9 @@
 pub mod credentials;
+pub mod elevate;
 pub mod model;
 pub mod oracle;
 pub mod process;
+pub mod profiles;
 mod protect;
 pub mod redact;
 pub mod secret;

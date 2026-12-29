@@ -1,6 +1,6 @@
 [package]
 name = "oraflow"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Imports and exports classic Oracle dump files with imp.exe and exp.exe"
 license = "MIT"
@@ -24,6 +24,8 @@ windows-sys = { version = "0.101", features = [
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]

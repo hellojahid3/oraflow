@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1 - 2026-12-29
+
+- Profiles: keep connections, passwords, options and SQL tasks for several databases or projects, and switch between
+  them on the Profiles tab. Your current settings become the profile "Default".
+  A new profile can copy another one, and a profile can be reset.
+- Admin, import and export passwords moved from Windows Credential Manager into the encrypted `oraflow.dat`.
+- Post script: icon buttons that stay in one row, also when a task has a long name or path.
+- An export file name prefix in the advanced options, saved with the profile.
+- Icons on the buttons that start, save, browse, test, add or delete something.
+- OraFlow opens as administrator, which `sqlplus.exe` of Oracle 10g needs (`SP2-1503`). Files cannot be dropped on such a
+  window, so choose the dump file with the button.
+- Connection checks set their output after the logon, and show what SQL*Plus said when the answer is missing.
+
 ## 0.1.0 - 2026-12-27
 
 First public release.

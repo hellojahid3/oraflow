@@ -47,32 +47,130 @@ pub fn icon(shape: &'static str, side: f32) -> gpui::Svg {
 }
 
 /**
- * A push button. When off, every kind has the same gray so that it stays readable.
+ * What a button shows: a text, or an icon and a text.
+ */
+pub struct Caption {
+    shape: Option<&'static str>,
+    text: SharedString,
+}
+
+impl From<&'static str> for Caption {
+    /**
+     * A text without an icon.
+     */
+    fn from(text: &'static str) -> Self {
+        Self { shape: None, text: text.into() }
+    }
+}
+
+/**
+ * A button text with an icon before it.
+ */
+pub fn with_icon(shape: &'static str, text: impl Into<SharedString>) -> Caption {
+    Caption { shape: Some(shape), text: text.into() }
+}
+
+/**
+ * Background, text and border colour of a button. When off, every kind has the same gray so that it stays readable.
+ */
+fn button_colors(look: Look, enabled: bool, p: Palette) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    match look {
+        _ if !enabled => (p.track, p.mute, p.track),
+        Look::Plain => (p.card, p.ink, p.line),
+        Look::Primary => (p.accent, p.on_accent, p.accent),
+        Look::Danger => (p.bad, p.on_bad, p.bad),
+    }
+}
+
+/**
+ * A push button.
  */
 pub fn button(
     id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
+    caption: impl Into<Caption>,
     look: Look,
     enabled: bool,
     p: Palette,
     cx: &mut Context<Shell>,
     click: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
 ) -> Stateful<Div> {
-    let (id, label) = (id.into(), label.into());
-    let (back, ink, edge) = match look {
-        _ if !enabled => (p.track, p.mute, p.track),
-        Look::Plain => (p.card, p.ink, p.line),
-        Look::Primary => (p.accent, p.on_accent, p.accent),
-        Look::Danger => (p.bad, p.on_bad, p.bad),
-    };
+    let Caption { shape, text } = caption.into();
+    let ink = button_colors(look, enabled, p).1;
+    let content = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .children(shape.map(|shape| icon(shape, 16.).text_color(ink)))
+        .child(text.clone());
+    press(id, text, any(content), look, enabled, p, cx, click).px(px(12.))
+}
+
+/**
+ * A square button with an icon. Its label shows as a tooltip and is read by screen readers.
+ */
+#[allow(clippy::too_many_arguments)]
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    shape: &'static str,
+    ink: gpui::Hsla,
+    enabled: bool,
+    p: Palette,
+    cx: &mut Context<Shell>,
+    click: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> Stateful<Div> {
+    let content = any(icon(shape, 16.).text_color(if enabled { ink } else { p.mute }));
+    press(id, label.into(), content, Look::Plain, enabled, p, cx, click)
+        .w(CONTROL)
+        .tooltip(move |_, cx| cx.new(|_| Tip(label)).into())
+}
+
+/**
+ * The name of an icon button, shown while the mouse rests on it.
+ */
+struct Tip(&'static str);
+
+impl Render for Tip {
+    /**
+     * Draw the name in a small box.
+     */
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::of(window);
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(RADIUS)
+            .bg(p.ink)
+            .text_color(p.back)
+            .font_family("Segoe UI")
+            .text_size(px(12.))
+            .child(self.0)
+    }
+}
+
+/**
+ * The shared base of a button with text and one with an icon.
+ */
+#[allow(clippy::too_many_arguments)]
+fn press(
+    id: impl Into<SharedString>,
+    label: SharedString,
+    content: AnyElement,
+    look: Look,
+    enabled: bool,
+    p: Palette,
+    cx: &mut Context<Shell>,
+    click: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> Stateful<Div> {
+    let id = id.into();
+    let (back, ink, edge) = button_colors(look, enabled, p);
     let hover = if look == Look::Plain { p.track } else { back.opacity(0.88) };
     div()
         .id(id.clone())
         .debug_selector(move || id.to_string())
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(label)
         .h(CONTROL)
-        .px(px(12.))
         .flex()
         .flex_none()
         .items_center()
@@ -84,7 +182,7 @@ pub fn button(
         .text_color(ink)
         .whitespace_nowrap()
         .when(look != Look::Plain, |this| this.font_weight(FontWeight::SEMIBOLD))
-        .child(label)
+        .child(content)
         .map(|this| {
             if enabled {
                 this.tab_index(0)
@@ -237,15 +335,20 @@ pub fn segments<T: Copy + PartialEq + 'static>(
 pub fn select(
     id: &'static str,
     label: &'static str,
-    options: &'static [&'static str],
+    options: impl IntoIterator<Item = impl Into<SharedString>>,
     current: usize,
     open: bool,
     p: Palette,
     cx: &mut Context<Shell>,
     pick: impl Fn(&mut Shell, usize, &mut Context<Shell>) + Clone + 'static,
 ) -> Div {
+    let options: Vec<SharedString> = options.into_iter().map(Into::into).collect();
+    let chosen = options[current].clone();
     let list = open.then(|| {
         let mut list = div()
+            .id(SharedString::from(format!("{id}-list")))
+            .max_h(px(180.))
+            .overflow_y_scroll()
             .absolute()
             .top(px(34.))
             .left_0()
@@ -261,14 +364,14 @@ pub fn select(
                 shell.menu = None;
                 cx.notify();
             }));
-        for (index, option) in options.iter().copied().enumerate() {
+        for (index, option) in options.into_iter().enumerate() {
             let pick = pick.clone();
             list = list.child(
                 div()
                     .id((id, index))
                     .debug_selector(move || format!("{id}-{index}"))
                     .role(Role::ListBoxOption)
-                    .aria_label(option)
+                    .aria_label(option.clone())
                     .aria_selected(index == current)
                     .tab_index(0)
                     .h(px(28.))
@@ -280,7 +383,7 @@ pub fn select(
                     .when(index == current, |this| this.bg(p.soft).text_color(p.accent))
                     .hover(move |style| style.bg(p.track))
                     .focus_visible(move |style| style.bg(p.track))
-                    .child(option)
+                    .child(div().min_w_0().truncate().child(option))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.menu = None;
                         pick(shell, index, cx);
@@ -300,7 +403,7 @@ pub fn select(
                     .debug_selector(move || id.to_string())
                     .role(Role::ComboBox)
                     .aria_label(label)
-                    .aria_value(options[current])
+                    .aria_value(chosen.clone())
                     .aria_expanded(open)
                     .tab_index(0)
                     .h(CONTROL)
@@ -314,7 +417,7 @@ pub fn select(
                     .bg(p.field)
                     .cursor_pointer()
                     .focus_visible(move |style| style.border_color(p.accent))
-                    .child(options[current])
+                    .child(div().min_w_0().truncate().child(chosen))
                     .child(icon(CHEVRON, 14.).text_color(p.mute))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.menu = (!open).then_some(id);
@@ -578,6 +681,18 @@ pub const EXPORT: &str = shape!(r#"<path d="M12 14V3M8 7l4-4 4 4M4 16v4h16v-4"/>
 pub const PLUG: &str = shape!(r#"<path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>"#);
 pub const SCRIPT: &str = shape!(r#"<path d="m8 8-4 4 4 4m8-8 4 4-4 4M13.5 5l-3 14"/>"#);
 pub const CHEVRON: &str = shape!(r#"<path d="m6 9 6 6 6-6"/>"#);
-const CHECK: &str = shape!(r#"<path stroke-width="3" d="m5 12.5 4.5 4.5L19 7.5"/>"#);
+pub const UP: &str = shape!(r#"<path d="M12 19V5m-6 6 6-6 6 6"/>"#);
+pub const DOWN: &str = shape!(r#"<path d="M12 5v14m-6-6 6 6 6-6"/>"#);
+pub const POWER: &str = shape!(r#"<path d="M12 3v8M6.8 6.8a7.5 7.5 0 1 0 10.4 0"/>"#);
+pub const PENCIL: &str = shape!(r#"<path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19zM14 6.5l3.5 3.5"/>"#);
+pub const TRASH: &str = shape!(r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"/>"#);
+pub const SAVE: &str = shape!(r#"<path d="M5 4h11l4 4v12H4V5a1 1 0 0 1 1-1zM8 4v5h7V4M8 20v-6h8v6"/>"#);
+pub const FOLDER: &str = shape!(r#"<path d="M3 19V6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10z"/>"#);
+pub const RESET: &str = shape!(r#"<path d="M4 4v5h5M4.6 9a8 8 0 1 1-.6 4"/>"#);
+pub const PLAY: &str = shape!(r#"<path d="M7 4.5v15l12-7.5z"/>"#);
+pub const STOP: &str = shape!(r#"<path d="M6 6h12v12H6z"/>"#);
+pub const PLUS: &str = shape!(r#"<path d="M12 5v14M5 12h14"/>"#);
+pub const LESS: &str = shape!(r#"<path d="m6 15 6-6 6 6"/>"#);
+pub const CHECK: &str = shape!(r#"<path stroke-width="3" d="m5 12.5 4.5 4.5L19 7.5"/>"#);
 const ALERT: &str = shape!(r#"<path stroke-width="3.5" d="M12 4v9.5M12 19.5v.1"/>"#);
 const CROSS: &str = shape!(r#"<path stroke-width="3" d="m6 6 12 12M18 6 6 18"/>"#);

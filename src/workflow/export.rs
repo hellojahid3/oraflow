@@ -32,7 +32,8 @@ pub fn plan(_: &Settings) -> Vec<PlannedStep> {
 }
 
 /**
- * `SCHEMA_YYYYMMDD_HHMM.dmp` in the last used folder.
+ * `PREFIX_YYYYMMDD_HHMM.dmp` in the last used folder. Without a prefix the name starts with the schema.
+ * Characters that do not belong in a file name are left out.
  */
 pub fn suggested_path(form: &ExportForm) -> String {
     let first = match form.mode {
@@ -42,8 +43,11 @@ pub fn suggested_path(form: &ExportForm) -> String {
         }
         Mode::Tables => validate::table_list(&form.tables).map(|tables| tables[0].0.clone()).unwrap_or_default(),
     };
-    let name: String = first.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-    let name = if name.is_empty() { "EXPORT".to_string() } else { name };
+    let clean = |text: &str| -> String {
+        text.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect()
+    };
+    let name = [clean(&form.prefix), clean(&first)].into_iter().find(|name| !name.is_empty());
+    let name = name.unwrap_or_else(|| "EXPORT".to_string());
     let file = format!("{name}_{}.dmp", chrono::Local::now().format("%Y%m%d_%H%M"));
     if form.folder.is_empty() { file } else { Path::new(&form.folder).join(file).display().to_string() }
 }

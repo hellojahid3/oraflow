@@ -262,6 +262,11 @@ fn problems_are_found_before_anything_is_dropped() {
         ("name=Role CONNECT", "HR_TEST does not exist"),
         ("exists=HR_TEST\nadmin=denied", "ORA-01017"),
         ("exists=HR_TEST\nuser=denied", "ORA-01017"),
+        ("exists=HR_TEST\nsqlplus=blocked", "SP2-1503"),
+        (
+            "exists=HR_TEST\nsilent",
+            "SQL*Plus said: ERROR: ORA-28002: the password will expire within 7 days Connected.",
+        ),
         ("exists=HR_TEST\nname=Role CONNECT\nrole=none", "IMP_FULL_DATABASE"),
     ] {
         let report = Bench::new(options).recreate().run(Kind::Import);

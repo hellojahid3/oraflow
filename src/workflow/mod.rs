@@ -567,7 +567,11 @@ impl Probe {
             users: outcome.values("USER").map(String::from).collect(),
             system: outcome.values("SYSTEM").map(String::from).collect(),
         };
-        ensure!(!probe.database.is_empty(), "The database did not answer the connection check.");
+        ensure!(
+            !probe.database.is_empty(),
+            "The database did not answer the connection check. SQL*Plus said: {}",
+            outcome.tail()
+        );
         Ok(probe)
     }
 }
@@ -594,6 +598,10 @@ pub fn test_connection(sqlplus: &Path, logon: &Secret) -> Result<String> {
  */
 fn advice(message: &str) -> String {
     let known: &[(&str, &str)] = &[
+        (
+            "SP2-1503",
+            "SQL*Plus could not start. Old Oracle versions need administrator rights: open OraFlow again and choose Yes when Windows asks.",
+        ),
         ("ORA-01017", "Check the username and password on the Connections tab, then test the connection."),
         ("ORA-28000", "The account is locked. Ask your DBA to unlock it."),
         ("ORA-28001", "The password has expired. Change it, then save the new one on the Connections tab."),

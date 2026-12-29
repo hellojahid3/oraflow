@@ -2,6 +2,7 @@ mod connections;
 mod dialogs;
 mod export;
 mod import;
+mod profiles;
 mod run;
 mod shell;
 mod tasks;

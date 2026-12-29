@@ -22,12 +22,12 @@ The screenshots use demo data and mock Oracle tools. The app follows the light o
 ## Features
 
 **Import**
-- Import a full dump, one schema or selected tables. Drop a `.dmp` file on the window or browse for it.
+- Import a full dump, one schema or selected tables.
 - Import into the same user, another user, a new user, or a user that is dropped and created again.
 - Run your own SQL tasks as SYSDBA after the import, in the order you choose.
 
 **Export**
-- Export schemas, tables or the full database, with a suggested file name.
+- Export schemas, tables or the full database, with a suggested file name and your own prefix.
 - See the free space on the drive before you start.
 - Import the new dump next with one click.
 
@@ -41,6 +41,9 @@ The screenshots use demo data and mock Oracle tools. The app follows the light o
 
 - Windows 10 or 11, 64-bit
 - `sqlplus.exe`, plus `imp.exe` to import and `exp.exe` to export, from an Oracle client or database installation
+
+OraFlow opens as administrator, because `sqlplus.exe` of old Oracle versions, such as 10g, does not start without those
+rights (`SP2-1503`). Windows asks for your permission each time. If you choose No, OraFlow opens without them.
 
 Data Pump files (`expdp` and `impdp`) are not supported.
 
@@ -62,16 +65,22 @@ The program is not signed, so Windows may show an "Unknown publisher" warning th
 
 **Save options** on a screen keeps its values for the next time.
 
+Use **profiles** for several databases or projects. Each one has its own connections, passwords, options and SQL tasks.
+Press the check icon of a profile on the **Profiles** tab to fill in everything as you saved it there. You can add,
+reset, rename and delete profiles on the same tab. A new profile can start empty or as a copy of any other one.
+
 ## Where data is kept
 
 | What | Where |
 | --- | --- |
-| Options | `oraflow.dat` beside the app, encrypted for your Windows account |
-| Password for a new database user | In `oraflow.dat`, when you save the import options |
-| Admin, import and export passwords | Windows Credential Manager, as `OraFlow/admin`, `OraFlow/import` and `OraFlow/export` |
+| Profiles with their options and passwords | `oraflow.dat` beside the app, encrypted for your Windows account |
 | Logs | `%LOCALAPPDATA%\OraFlow\logs` |
 
-Set the `ORAFLOW_DATA_DIR` environment variable to keep options and logs in another folder.
+Set the `ORAFLOW_DATA_DIR` environment variable in the Windows settings to keep options and logs in another folder.
+
+Version 0.1.0 kept the admin, import and export passwords in Windows Credential Manager. OraFlow moves them into
+`oraflow.dat` the first time it starts. Only your Windows account on this computer can open that file, but any program
+you run under that account could read it.
 
 A `.dmp` file is **not encrypted** and may hold sensitive data. Keep it somewhere safe.
 

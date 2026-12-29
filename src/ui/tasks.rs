@@ -2,8 +2,8 @@ use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 
 use super::dialogs::Dialog;
 use super::shell::{Shell, heading};
-use super::theme::Palette;
-use super::widgets::{Look, Tone, any, button, card, small, tag};
+use super::theme::{GAP, Palette};
+use super::widgets::{self, Look, Tone, any, button, card, icon_button, small, tag, with_icon};
 use crate::model::{SqlSource, SqlTask};
 
 impl Shell {
@@ -25,57 +25,79 @@ impl Shell {
             let (state, tone, flip) =
                 if task.enabled { ("Enabled", Tone::Good, "Disable") } else { ("Disabled", Tone::Info, "Enable") };
             let mut action =
-                |name: &str, label: &'static str, enabled: bool, act: fn(&mut Shell, usize, &mut Context<Shell>)| {
-                    button(format!("task-{name}-{index}"), label, Look::Plain, enabled, p, cx, move |s, _, cx| {
+                |name: &str, label, shape, ink, enabled, act: fn(&mut Shell, usize, &mut Context<Shell>)| {
+                    icon_button(format!("task-{name}-{index}"), label, shape, ink, enabled, p, cx, move |s, _, cx| {
                         act(s, index, cx);
                         s.save_part(|saved, now| saved.tasks = now.tasks.clone(), cx);
                         cx.notify();
                     })
                 };
             let buttons = [
-                action("up", "Up", index > 0, |s, i, _| s.settings.tasks.swap(i, i - 1)),
-                action("down", "Down", index + 1 < count, |s, i, _| s.settings.tasks.swap(i, i + 1)),
-                action("flip", flip, true, |s, i, _| s.settings.tasks[i].enabled = !s.settings.tasks[i].enabled),
+                action("up", "Move up", widgets::UP, p.ink, index > 0, |s, i, _| s.settings.tasks.swap(i, i - 1)),
+                action("down", "Move down", widgets::DOWN, p.ink, index + 1 < count, |s, i, _| {
+                    s.settings.tasks.swap(i, i + 1)
+                }),
+                action("flip", flip, widgets::POWER, p.ink, true, |s, i, _| {
+                    s.settings.tasks[i].enabled = !s.settings.tasks[i].enabled
+                }),
             ];
-            let delete = action("delete", "Delete", true, |s, i, cx| {
+            let delete = action("delete", "Delete", widgets::TRASH, p.bad, true, |s, i, cx| {
                 let task = s.settings.tasks.remove(i);
                 s.say(format!("{} deleted.", task.name), cx);
             });
-            let edit = button(format!("task-edit-{index}"), "Edit", Look::Plain, true, p, cx, move |s, window, cx| {
-                s.edit_task(Some(index), window, cx);
-            });
+            let edit = icon_button(
+                format!("task-edit-{index}"),
+                "Edit",
+                widgets::PENCIL,
+                p.ink,
+                true,
+                p,
+                cx,
+                move |s, window, cx| {
+                    s.edit_task(Some(index), window, cx);
+                },
+            );
             body = body.child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(GAP)
                     .when(index > 0, |this| this.border_t_1().border_color(p.line).pt(px(8.)))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(240.))
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                                "{}. {}",
+                                index + 1,
+                                task.name
+                            )))
                             .child(
                                 div()
                                     .flex()
+                                    .items_start()
                                     .gap(px(8.))
-                                    .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(format!(
-                                        "{}. {}",
-                                        index + 1,
-                                        task.name
-                                    )))
-                                    .child(tag(state, tone, p)),
-                            )
-                            .child(small(format!("{source}. {after} on failure."), p)),
+                                    .child(tag(state, tone, p).debug_selector(move || format!("task-state-{index}")))
+                                    .child(small(format!("{source}. {after} on failure."), p).flex_1().min_w_0()),
+                            ),
                     )
-                    .children(buttons)
-                    .child(edit)
-                    .child(delete),
+                    .child(div().flex().flex_none().gap(px(4.)).children(buttons).child(edit).child(delete)),
             );
         }
-        let add = any(button("add-task", "Add SQL task", Look::Primary, true, p, cx, |s, window, cx| {
-            s.edit_task(None, window, cx);
-        }));
+        let add = any(button(
+            "add-task",
+            with_icon(widgets::PLUS, "Add SQL task"),
+            Look::Primary,
+            true,
+            p,
+            cx,
+            |s, window, cx| {
+                s.edit_task(None, window, cx);
+            },
+        ));
         let detail = "Runs in this order as SYSDBA after a successful import.".to_string();
         self.page(heading("Post-import script", Some(detail), vec![add], p), vec![any(body)], None, p, window)
     }

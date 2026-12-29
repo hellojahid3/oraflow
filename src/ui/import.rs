@@ -2,7 +2,9 @@ use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 
 use super::shell::{Shell, advanced_button, heading, save_button};
 use super::theme::{CONTROL, GAP, Palette, RADIUS};
-use super::widgets::{self, Look, Tone, any, button, card, facts, group, icon, labelled, segments, small, tag, toggle};
+use super::widgets::{
+    self, Look, Tone, any, button, card, facts, group, icon, labelled, segments, small, tag, toggle, with_icon,
+};
 use crate::model::{Mode, Strategy};
 use crate::workflow::export::size_text;
 use crate::workflow::{Kind, import};
@@ -30,9 +32,17 @@ impl Shell {
             .children(self.problem_note(Kind::Import, p))
             .child(
                 div().flex().child(
-                    button("run-import", "Execute import", Look::Primary, ready, p, cx, |shell, window, cx| {
-                        shell.request_run(Kind::Import, window, cx);
-                    })
+                    button(
+                        "run-import",
+                        with_icon(widgets::PLAY, "Execute import"),
+                        Look::Primary,
+                        ready,
+                        p,
+                        cx,
+                        |shell, window, cx| {
+                            shell.request_run(Kind::Import, window, cx);
+                        },
+                    )
                     .min_w(px(140.)),
                 ),
             );
@@ -56,7 +66,7 @@ impl Shell {
         let empty = dump.is_empty();
         let name = dump.rsplit('\\').next().unwrap_or_default().to_string();
         let (title, detail, mark) = match &self.dump {
-            _ if empty => ("Drop a .dmp file here".to_string(), "Classic exp.exe dumps only".to_string(), None),
+            _ if empty => ("Choose a .dmp file".to_string(), "Classic exp.exe dumps only".to_string(), None),
             None => (name, "Checking the file".into(), None),
             Some(Err(error)) => (name, error.clone(), Some(tag("Cannot be used", Tone::Bad, p))),
             Some(Ok(info)) => {
@@ -97,7 +107,7 @@ impl Shell {
                     .child(small(detail, p)),
             )
             .children(mark)
-            .child(button("pick-dump", label, look, true, p, cx, |_, window, cx| {
+            .child(button("pick-dump", with_icon(widgets::FOLDER, label), look, true, p, cx, |_, window, cx| {
                 let dialog = rfd::AsyncFileDialog::new()
                     .set_title("Choose a dump file")
                     .add_filter("Oracle dump", &["dmp"])

@@ -2,7 +2,9 @@ use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px};
 
 use super::shell::{Check, Shell, heading};
 use super::theme::{GAP, Palette};
-use super::widgets::{Look, Tone, any, button, card, group, note, segments, select, small, tag, toggle};
+use super::widgets::{
+    self, Look, Tone, any, button, card, group, note, segments, select, small, tag, toggle, with_icon,
+};
 use crate::model::{Connection, Settings};
 use crate::oracle::{self, Tool};
 use crate::workflow;
@@ -11,7 +13,7 @@ const TOOLS: [Tool; 3] = [Tool::Imp, Tool::Exp, Tool::SqlPlus];
 const BY: &[&str] = &["Service Name", "SID"];
 
 /**
- * Controls of one account. The position matches `SAVED`.
+ * Controls of one account. The position matches `PASSWORDS`.
  */
 struct Account {
     title: &'static str,
@@ -91,9 +93,17 @@ impl Shell {
         }
         cards.push(self.account_card(2, export, p, cx));
 
-        let save = any(button("save-connections", "Save connections", Look::Primary, true, p, cx, |s, _, cx| {
-            s.save_connections(cx);
-        }));
+        let save = any(button(
+            "save-connections",
+            with_icon(widgets::SAVE, "Save connections"),
+            Look::Primary,
+            true,
+            p,
+            cx,
+            |s, _, cx| {
+                s.save_connections(cx);
+            },
+        ));
         self.page(heading("Connections", None, vec![save], p), cards, None, p, window)
     }
 
@@ -134,7 +144,7 @@ impl Shell {
                     )
                     .child(button(
                         format!("browse-{name}"),
-                        "Browse",
+                        with_icon(widgets::FOLDER, "Browse"),
                         Look::Plain,
                         true,
                         p,
@@ -160,11 +170,19 @@ impl Shell {
                             .detach();
                         },
                     ))
-                    .child(button(format!("reset-{name}"), "Reset", Look::Plain, true, p, cx, move |shell, _, cx| {
-                        *shell.tool_path(index) = None;
-                        shell.check_tool(index, cx);
-                        shell.save_part(|saved, now| saved.tools = now.tools.clone(), cx);
-                    })),
+                    .child(button(
+                        format!("reset-{name}"),
+                        with_icon(widgets::RESET, "Reset"),
+                        Look::Plain,
+                        true,
+                        p,
+                        cx,
+                        move |shell, _, cx| {
+                            *shell.tool_path(index) = None;
+                            shell.check_tool(index, cx);
+                            shell.save_part(|saved, now| saved.tools = now.tools.clone(), cx);
+                        },
+                    )),
             );
         }
         any(body)
@@ -210,7 +228,7 @@ impl Shell {
                     )
                     .child(div().flex().items_center().gap(px(8.)).children(mark).child(button(
                         account.test,
-                        "Test",
+                        with_icon(widgets::PLUG, "Test"),
                         Look::Plain,
                         idle,
                         p,
@@ -239,21 +257,27 @@ impl Shell {
         items.push(self.field(host));
         items.push(self.field(port));
         let open = self.menu == Some(account.by);
-        items.push(any(select(account.by, "Connect using", BY, by_sid as usize, open, p, cx, move |s, picked, _| {
-            (ACCOUNTS[index].connection)(s).by_sid = picked == 1;
-            s.tests[index] = Check::None;
-        })));
+        items.push(any(select(
+            account.by,
+            "Connect using",
+            BY.iter().copied(),
+            by_sid as usize,
+            open,
+            p,
+            cx,
+            move |s, picked, _| {
+                (ACCOUNTS[index].connection)(s).by_sid = picked == 1;
+                s.tests[index] = Check::None;
+            },
+        )));
         items.push(any(super::widgets::labelled(BY[by_sid as usize], self.input(database))));
         self.grid(items, false, window)
     }
 
     /**
-     * Save the connections to the settings file and typed passwords to Windows.
+     * Save the connections and the typed passwords.
      */
     fn save_connections(&mut self, cx: &mut Context<Self>) {
-        if !self.save_passwords(cx) {
-            return;
-        }
         let copy = |saved: &mut Settings, now: &Settings| {
             saved.admin_uses_password = now.admin_uses_password;
             saved.admin = now.admin.clone();
@@ -261,22 +285,23 @@ impl Shell {
             saved.export_connection = now.export_connection.clone();
             saved.export_uses_import_connection = now.export_uses_import_connection;
         };
-        if self.save_part(copy, cx) {
-            self.say("Connections saved. Passwords are in Windows Credential Manager.", cx);
+        if self.save_with_passwords(copy, cx) {
+            self.say("Connections and passwords saved.", cx);
         }
     }
 
     /**
-     * Test one account in the background. An edit during the test drops the late answer.
+     * Test one account in the background. An edit or another profile drops the late answer.
      */
     fn test_account(&mut self, index: usize, cx: &mut Context<Self>) {
         let settings = &self.settings;
         let shared = index == 2 && settings.export_uses_import_connection;
-        let logon = self.password(if shared { 1 } else { index }, cx).and_then(|password| match index {
+        let password = self.password(if shared { 1 } else { index }, cx);
+        let logon = match index {
             0 => oracle::admin_logon(settings.admin_uses_password, &settings.admin, password.as_ref()),
             1 => oracle::user_logon(&settings.import_connection, password.as_ref(), "Import"),
             _ => oracle::user_logon(settings.export_source(), password.as_ref(), "Export"),
-        });
+        };
         let ready = logon.and_then(|logon| Ok((logon, Tool::SqlPlus.resolve(&settings.tools)?)));
         let (logon, sqlplus) = match ready {
             Ok(ready) => ready,
@@ -286,6 +311,7 @@ impl Shell {
             }
         };
         self.tests[index] = Check::Running;
+        let profile = self.profiles.position();
         let work = cx.background_spawn(async move {
             match workflow::test_connection(&sqlplus, &logon) {
                 Ok(version) => Check::Good(format!("Connected to {version}")),
@@ -295,7 +321,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = work.await;
             this.update(cx, |shell, cx| {
-                if matches!(shell.tests[index], Check::Running) {
+                if profile == shell.profiles.position() && matches!(shell.tests[index], Check::Running) {
                     shell.tests[index] = result;
                     cx.notify();
                 }

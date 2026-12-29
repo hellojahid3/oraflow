@@ -24,7 +24,7 @@ fn open<'a>(options: &str, cx: &'a mut TestAppContext, change: fn(&mut Settings)
     settings.export.folder = dir.path().join("out").display().to_string();
     change(&mut settings);
     let paths = AppPaths::in_folder(dir.path().join("data"));
-    storage::save(&paths, &settings).unwrap();
+    storage::save(&paths, &settings.into()).unwrap();
     cx.executor().allow_parking();
     cx.update(|cx| cx.bind_keys(key_bindings()));
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(paths, window, cx));
@@ -150,7 +150,7 @@ fn controls_fit_at_every_window_size(cx: &mut TestAppContext) {
     app.click("advanced-import");
     app.click("tab-export");
     app.click("advanced-export");
-    let screens: [(&str, &[&str]); 4] = [
+    let screens: [(&str, &[&str]); 5] = [
         (
             "tab-import",
             &[
@@ -195,15 +195,25 @@ fn controls_fit_at_every_window_size(cx: &mut TestAppContext) {
             ],
         ),
         ("tab-tasks", &["add-task", "task-up-0", "task-edit-0", "task-delete-0"]),
+        ("tab-profiles", &["profile-new", "profile-reset-0", "profile-rename-0", "profile-delete-0"]),
     ];
     for width in [560., 700., 901., 1120., 1900.] {
         app.resize(width, 4000.);
+        for (tab, pair) in [
+            ("tab-import", ["save-options", "advanced-import"]),
+            ("tab-export", ["save-options", "advanced-export"]),
+            ("tab-connections", ["browse-imp.exe", "reset-imp.exe"]),
+        ] {
+            app.click(tab);
+            let [left, right] = pair.map(|id| app.cx.debug_bounds(id).unwrap());
+            assert_eq!(left.top(), right.top(), "{pair:?} at {width}");
+        }
         for (tab, ids) in screens {
             app.click(tab);
             for id in ids.iter().copied() {
                 let bounds = app.cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is missing at {width}"));
                 assert!(bounds.left() >= px(8.) && bounds.right() <= px(width - 8.), "{id} at {width}: {bounds:?}");
-                assert!(bounds.size.width >= px(40.) && bounds.size.height >= px(20.), "{id} at {width}: {bounds:?}");
+                assert!(bounds.size.width >= px(32.) && bounds.size.height >= px(20.), "{id} at {width}: {bounds:?}");
                 assert!(bounds.bottom() <= px(4000.), "{id} at {width}: {bounds:?}");
             }
         }
@@ -317,6 +327,18 @@ fn exported_file_can_be_imported_next(cx: &mut TestAppContext) {
     app.write("ex.owners", "SALES");
     let path = app.read(|shell| shell.settings.export.path.clone());
     assert!(path.contains("SALES_"), "the suggested name must follow the schema: {path}");
+    app.click("advanced-export");
+    app.write("ex.prefix", "ERP-live/ ");
+    app.click("save-options");
+    let path = app.read(|shell| shell.settings.export.path.clone());
+    assert!(path.contains("ERP-live_") && !path.contains("SALES"), "the prefix must start the name: {path}");
+    let saved = storage::load(&AppPaths::in_folder(app.dir.path().join("data"))).0;
+    assert_eq!(saved.current().settings.export.prefix, "ERP-live/ ");
+    app.click("ex.prefix");
+    app.keys("ctrl-a backspace");
+    let path = app.read(|shell| shell.settings.export.path.clone());
+    assert!(path.contains("SALES_"), "without a prefix the schema must start the name: {path}");
+    app.click("advanced-export");
     let path = app.dir.path().join("out").join("mine.dmp");
     app.write("ex.path", &path.display().to_string());
     app.write("ex.owners", "HR");
@@ -384,13 +406,13 @@ fn sql_tasks_can_be_managed(cx: &mut TestAppContext) {
     app.write("task.file", "C:\\after.sql");
     app.click("save-task");
     let paths = AppPaths::in_folder(app.dir.path().join("data"));
-    let tasks = storage::load(&paths).0.tasks;
+    let tasks = storage::load(&paths).0.current().settings.tasks.clone();
     assert_eq!((tasks[0].name.as_str(), tasks[0].enabled, tasks[0].stop_on_failure), ("Second", false, false));
     assert!(
         tasks[1].name == "First" && matches!(&tasks[1].source, SqlSource::File(path) if path.ends_with("after.sql"))
     );
     app.click("task-delete-0");
-    assert_eq!(storage::load(&paths).0.tasks.len(), 1);
+    assert_eq!(storage::load(&paths).0.current().settings.tasks.len(), 1);
 }
 
 /**
@@ -418,6 +440,177 @@ fn saved_options_come_back_and_others_do_not(cx: &mut TestAppContext) {
     assert_eq!((form.from_user.as_str(), form.buffer.as_str()), ("SALES", "2048"));
     assert!(form.ignore && !form.destroy);
     assert_eq!((settings.export.owners.as_str(), settings.tools.imp), ("HR", None));
+}
+
+/**
+ * Each profile fills every screen with its own values and passwords, and deleting one leaves the others.
+ */
+#[gpui::test]
+fn profiles_keep_their_own_values_and_passwords(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    let old_user = app.read(|shell| shell.settings.import_connection.user.clone());
+    app.click("tab-profiles");
+    app.click("profile-delete-0");
+    assert!(!app.shown("dialog"), "the only profile can be deleted");
+    app.type_passwords();
+    app.click("save-connections");
+
+    app.click("tab-profiles");
+    app.click("profile-new");
+    app.write("profile.name", "default");
+    app.click("profile-save");
+    assert!(app.shown("dialog"), "a name was used twice");
+    app.write("profile.name", "ERP live");
+    app.click("profile-save");
+    assert!(!app.shown("dialog") && app.shown("save-connections"));
+    let saved = |app: &mut App| {
+        app.shell.read_with(app.cx, |shell, cx| {
+            let password = shell.password(1, cx).map(|password| password.expose().to_string());
+            (shell.profiles.current().name.clone(), password, shell.settings.import_connection.user.clone())
+        })
+    };
+    assert_eq!(saved(&mut app), ("ERP live".into(), None, String::new()));
+    assert!(app.read(|shell| shell.settings.tools.imp.is_some()), "the tools were not kept");
+    app.write("pw.import", "Live#1");
+    app.write("import.user", "ERP");
+    app.click("save-connections");
+
+    app.click("tab-profiles");
+    app.click("profile-use-0");
+    assert_eq!(saved(&mut app), ("Default".into(), Some("Secret#1".into()), old_user.clone()));
+    app.click("tab-profiles");
+    app.click("profile-use-1");
+    assert_eq!(saved(&mut app), ("ERP live".into(), Some("Live#1".into()), "ERP".into()));
+    let file = fs::read(app.dir.path().join("data").join("oraflow.dat")).unwrap();
+    assert!(!String::from_utf8_lossy(&file).contains("Live#1"), "the file is not encrypted");
+
+    app.click("profile-delete-1");
+    assert!(app.shown("dialog"));
+    app.click("delete-profile");
+    assert_eq!(saved(&mut app), ("Default".into(), Some("Secret#1".into()), old_user));
+    for name in ["oraflow.dat", "oraflow.bak"] {
+        fs::copy(app.dir.path().join("data").join(name), app.dir.path().join("oraflow.dat")).unwrap();
+        let left = storage::load(&AppPaths::in_folder(app.dir.path().to_path_buf())).0;
+        assert_eq!(left.list().len(), 1, "{name} still has the deleted profile");
+    }
+}
+
+/**
+ * Unsaved changes are never lost or saved without asking, and a copy starts with everything.
+ */
+#[gpui::test]
+fn leaving_a_profile_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.click("tab-profiles");
+    app.click("profile-new");
+    app.click("profile-copy");
+    app.write("profile.name", "Copy");
+    app.click("profile-save");
+    let names =
+        |app: &mut App| app.read(|shell| (shell.profiles.current().name.clone(), shell.settings.export.owners.clone()));
+    assert_eq!(names(&mut app), ("Copy".into(), "HR".into()));
+    app.click("tab-export");
+    app.write("ex.owners", "SALES");
+    app.click("tab-profiles");
+    app.click("profile-use-0");
+    assert!(app.shown("dialog"));
+    app.keys("escape");
+    assert_eq!(names(&mut app), ("Copy".into(), "SALES".into()));
+    app.click("tab-profiles");
+    app.click("profile-use-0");
+    app.click("keep-changes");
+    assert_eq!(names(&mut app), ("Default".into(), "HR".into()));
+    app.click("tab-export");
+    app.write("ex.owners", "LOST");
+    app.click("tab-profiles");
+    app.click("profile-use-1");
+    app.click("discard-changes");
+    assert_eq!(names(&mut app), ("Copy".into(), "SALES".into()));
+    app.click("tab-profiles");
+    app.click("profile-use-0");
+    assert_eq!(names(&mut app), ("Default".into(), "HR".into()));
+    app.click("profile-rename-0");
+    app.write("profile.name", "Office");
+    app.click("profile-save");
+    let paths = AppPaths::in_folder(app.dir.path().join("data"));
+    assert_eq!(storage::load(&paths).0.current().name, "Office");
+    app.click("tab-export");
+    app.write("ex.owners", "KEPT");
+    app.click("tab-profiles");
+    app.click("profile-delete-1");
+    app.click("delete-profile");
+    assert_eq!(names(&mut app), ("Office".into(), "KEPT".into()));
+    assert_eq!(storage::load(&paths).0.list().len(), 1);
+}
+
+/**
+ * A new profile can start from any profile, not only from the one in use.
+ */
+#[gpui::test]
+fn new_profile_copies_the_chosen_one(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.type_passwords();
+    app.click("save-connections");
+    app.click("tab-profiles");
+    app.click("profile-new");
+    app.write("profile.name", "Empty");
+    app.click("profile-save");
+    app.resize(560., 680.);
+    app.click("tab-profiles");
+    app.click("profile-new");
+    app.write("profile.name", "Third");
+    assert!(!app.shown("profile-from"));
+    app.click("profile-copy");
+    app.click("profile-from");
+    assert!(app.shown("profile-from-1"));
+    app.click("profile-from-0");
+    assert!(app.shown("dialog") && !app.shown("profile-from-0"));
+    app.click("profile-save");
+    let copied = app.shell.read_with(app.cx, |shell, cx| {
+        let password = shell.password(1, cx).map(|password| password.expose().to_string());
+        (shell.profiles.current().name.clone(), password, shell.settings.export.owners.clone())
+    });
+    assert_eq!(copied, ("Third".into(), Some("Secret#1".into()), "HR".into()));
+    app.read(|shell| {
+        let list = shell.profiles.list();
+        assert!(list.len() == 3 && list[0].settings == list[2].settings && list[0].passwords == list[2].passwords);
+    });
+}
+
+/**
+ * Reset asks first, empties only the chosen profile, and leaves nothing of it in the backup file.
+ */
+#[gpui::test]
+fn reset_empties_only_the_chosen_profile(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.type_passwords();
+    app.click("save-connections");
+    app.click("tab-profiles");
+    app.click("profile-new");
+    app.write("profile.name", "Copy");
+    app.click("profile-copy");
+    app.click("profile-save");
+    let before = app.read(|shell| shell.profiles.clone());
+    app.click("tab-profiles");
+    app.click("profile-reset-0");
+    app.keys("escape");
+    assert!(app.read(|shell| shell.profiles == before), "reset did not ask first");
+    app.click("profile-reset-0");
+    app.click("reset-profile");
+    app.read(|shell| {
+        let list = shell.profiles.list();
+        assert!(list[1] == before.list()[1] && shell.settings.export.owners == "HR", "another profile changed");
+        assert_eq!((list[0].name.as_str(), list[0].passwords.get(1)), ("Default", None));
+        assert_eq!(list[0].settings, Settings { tools: before.list()[0].settings.tools.clone(), ..Default::default() });
+    });
+    app.click("profile-reset-1");
+    app.click("reset-profile");
+    assert!(app.read(|shell| shell.settings.export.owners.is_empty() && shell.settings.tools.imp.is_some()));
+    let now = app.read(|shell| shell.profiles.clone());
+    for name in ["oraflow.dat", "oraflow.bak"] {
+        fs::copy(app.dir.path().join("data").join(name), app.dir.path().join("oraflow.dat")).unwrap();
+        assert!(storage::load(&AppPaths::in_folder(app.dir.path().to_path_buf())).0 == now, "{name} has old values");
+    }
 }
 
 /**
@@ -464,4 +657,37 @@ fn connection_test_reports_and_an_edit_clears_it(cx: &mut TestAppContext) {
     assert!(app.read(|shell| matches!(&shell.tests[0], Check::Bad(text) if !text.contains("Secret#1"))));
     app.write("import.host", "other");
     assert!(app.read(|shell| matches!(shell.tests[1], Check::None)));
+}
+
+/**
+ * A long name or path takes more lines, while the state and the buttons keep their size and row.
+ */
+#[gpui::test]
+fn long_task_text_does_not_move_the_buttons(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |settings| {
+        let long = "very_long_name_without_any_space_".repeat(4);
+        for (name, source) in [
+            ("Short".to_string(), SqlSource::Inline("SELECT 1 FROM dual;".into())),
+            ("Reset the password of every user ".repeat(5), SqlSource::Inline("SELECT 1 FROM dual;".into())),
+            (long.clone(), SqlSource::File(format!("C:\\{long}\\{long}.sql").into())),
+        ] {
+            settings.tasks.push(SqlTask { name, source, enabled: true, stop_on_failure: true });
+        }
+    });
+    app.resize(560., 1200.);
+    app.click("tab-tasks");
+    let rows = [
+        ["task-state-0", "task-up-0", "task-down-0", "task-flip-0", "task-edit-0", "task-delete-0"],
+        ["task-state-1", "task-up-1", "task-down-1", "task-flip-1", "task-edit-1", "task-delete-1"],
+        ["task-state-2", "task-up-2", "task-down-2", "task-flip-2", "task-edit-2", "task-delete-2"],
+    ];
+    let first = rows[0].map(|id| app.cx.debug_bounds(id).unwrap());
+    for ids in rows {
+        let bounds = ids.map(|id| app.cx.debug_bounds(id).unwrap());
+        for (at, (now, usual)) in bounds.iter().zip(&first).enumerate() {
+            assert_eq!((now.left(), now.size), (usual.left(), usual.size), "{}", ids[at]);
+        }
+        assert!(bounds[1..].iter().all(|button| button.top() == bounds[1].top()), "{ids:?}");
+        assert!(bounds[0].right() < bounds[1].left() && bounds[5].right() <= px(552.), "{ids:?}");
+    }
 }
