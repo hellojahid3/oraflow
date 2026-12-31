@@ -595,21 +595,37 @@ impl Scroller {
      * Show `content` in the remaining height. `bar` moves the scroll bar sideways.
      */
     pub fn view(&self, id: &'static str, content: impl IntoElement, bar: Pixels, p: Palette) -> Div {
-        let this = self.clone();
         div()
             .relative()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .child(div().id(id).size_full().overflow_y_scroll().track_scroll(&self.handle).child(content))
-            .child(
-                canvas(|_, _, _| (), move |area, (), window, _| this.paint(area, p, window))
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(bar)
-                    .w(px(8.)),
-            )
+            .child(self.bar(bar, p))
+    }
+
+    /**
+     * Show `content` as high as it is, up to `limit`. The scroll bar lies at the right edge.
+     */
+    pub fn view_up_to(&self, limit: Pixels, id: &'static str, content: impl IntoElement, p: Palette) -> Div {
+        let content = div().pr(px(14.)).child(content);
+        div()
+            .relative()
+            .child(div().id(id).max_h(limit).overflow_y_scroll().track_scroll(&self.handle).child(content))
+            .child(self.bar(px(0.), p))
+    }
+
+    /**
+     * The scroll bar along the right side of the content.
+     */
+    fn bar(&self, right: Pixels, p: Palette) -> impl IntoElement {
+        let this = self.clone();
+        canvas(|_, _, _| (), move |area, (), window, _| this.paint(area, p, window))
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(right)
+            .w(px(8.))
     }
 
     /**

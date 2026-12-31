@@ -2,12 +2,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, Div, FontWeight, Role, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, Role, Stateful, Window, div, prelude::*, px};
 
+use super::dialogs::{Dialog, buttons, title};
 use super::profiles::Next;
 use super::shell::{Shell, View, heading};
 use super::theme::{EDGE, Palette};
-use super::widgets::{self, Look, Tone, any, button, card, note, progress, small, with_icon};
+use super::widgets::{self, Look, Scroller, Tone, any, button, card, note, progress, small, with_icon};
 use crate::update::{Release, Transfer, VERSION};
 
 /**
@@ -189,12 +190,12 @@ impl Shell {
         }
         let (text, bar, action) = self.update_state(p, cx);
         let more = match &self.update {
-            Update::Failed(..) => Some("Details"),
-            Update::Available(release) if !release.notes.trim().is_empty() => Some("What's new"),
+            Update::Failed(..) => {
+                Some(button("update-more", "Details", Look::Plain, true, p, cx, |s, _, cx| s.show(View::Settings, cx)))
+            }
+            Update::Available(release) => news_button(release, p, cx),
             _ => None,
         };
-        let more = more
-            .map(|label| button("update-more", label, Look::Plain, true, p, cx, |s, _, cx| s.show(View::Settings, cx)));
         let later = (!matches!(self.update, Update::Downloading(..))).then(|| {
             button("update-later", "Later", Look::Plain, true, p, cx, |s, _, cx| {
                 s.update_later = true;
@@ -222,7 +223,7 @@ impl Shell {
     }
 
     /**
-     * The Settings screen: the version of the app, its update and what that changes.
+     * The Settings screen: the version of the app and its update.
      */
     pub fn settings_page(&mut self, p: Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (text, bar, action) = self.update_state(p, cx);
@@ -233,20 +234,35 @@ impl Shell {
                 (Some(release), None)
             }
         };
+        let more = release.and_then(|release| news_button(release, p, cx));
         let version = div().font_weight(FontWeight::SEMIBOLD).child(format!("OraFlow {VERSION}"));
         let state = div().id("update-state").role(Role::Status).flex_1().min_w_0().child(version).child(small(text, p));
-        let row = div().flex().items_center().gap(px(8.)).child(state).child(action);
-        let mut cards = vec![any(card(p).child(row).children(bar).children(problem))];
-        cards.extend(release.filter(|release| !release.notes.trim().is_empty()).map(|release| news(release, p)));
+        let row = div().flex().items_center().gap(px(8.)).child(state).children(more).child(action);
+        let cards = vec![any(card(p).child(row).children(bar).children(problem))];
         self.page(heading("Settings", None, Vec::new(), p), cards, None, p, window)
     }
 }
 
 /**
- * The release notes. Headings are bold, and the other marks of Markdown are left out.
+ * The button that opens the release notes, or `None` when the release has no notes.
  */
-fn news(release: &Release, p: Palette) -> AnyElement {
-    let lines = release.notes.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| {
+fn news_button(release: &Release, p: Palette, cx: &mut Context<Shell>) -> Option<Stateful<Div>> {
+    if release.notes.trim().is_empty() {
+        return None;
+    }
+    let (version, notes) = (release.version.clone(), release.notes.clone());
+    Some(button("update-news", "What's new", Look::Plain, true, p, cx, move |s, window, cx| {
+        s.news_scroll = Scroller::default();
+        s.open_dialog(Dialog::News { version: version.clone(), notes: notes.clone() }, window, cx)
+    }))
+}
+
+/**
+ * The release notes. Headings are bold, and the other marks of Markdown are left out.
+ * Long notes scroll above the Close button, which stays in sight.
+ */
+pub fn news(version: &str, notes: &str, scroll: &Scroller, p: Palette, cx: &mut Context<Shell>) -> Vec<AnyElement> {
+    let lines = notes.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| {
         let plain = line.replace("**", "").replace('`', "");
         if plain.starts_with('#') {
             return div().font_weight(FontWeight::SEMIBOLD).child(plain.trim_start_matches('#').trim().to_string());
@@ -254,8 +270,12 @@ fn news(release: &Release, p: Palette) -> AnyElement {
         let item = plain.strip_prefix("- ").or_else(|| plain.strip_prefix("* ")).map(|item| format!("• {item}"));
         div().child(item.unwrap_or(plain))
     });
-    any(card(p)
-        .debug_selector(|| "update-news".into())
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("New in version {}", release.version)))
-        .child(div().flex().flex_col().gap(px(6.)).text_size(px(13.)).children(lines)))
+    let lines = div().flex().flex_col().gap(px(6.)).text_size(px(13.)).children(lines);
+    vec![
+        title(format!("New in OraFlow {version}")),
+        any(scroll.view_up_to(px(440.), "news", lines, p)),
+        buttons(vec![any(button("close-news", "Close", Look::Primary, true, p, cx, |s, window, cx| {
+            s.close_dialog(window, cx)
+        }))]),
+    ]
 }

@@ -65,8 +65,9 @@ it, and the cog at the right of the tabs gets a dot. **Update** downloads it whi
 checksum, and starts the new version. If a run is going on or something is not saved, OraFlow waits until you press
 **Restart now**. Your `oraflow.dat` is not touched.
 
-Without internet access nothing is shown. The cog opens your version, a **Check for updates** button and what a new
-version changes. Version 0.1.1 and older have no updater, so replace `oraflow.exe` yourself once.
+Without internet access nothing is shown. The cog opens your version and a **Check for updates** button.
+**What's new** shows what a new version changes. Version 0.1.1 and older have no updater, so replace `oraflow.exe`
+yourself once.
 
 If a new version does not open, delete `oraflow.exe` and rename `oraflow.old` beside it to `oraflow.exe`.
 

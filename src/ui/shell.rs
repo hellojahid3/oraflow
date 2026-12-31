@@ -143,6 +143,7 @@ pub struct Shell {
     dialog_focus: FocusHandle,
     scroll: Scroller,
     side_scroll: Scroller,
+    pub news_scroll: Scroller,
 }
 
 impl Focusable for Shell {
@@ -189,6 +190,7 @@ impl Shell {
             dialog_focus: cx.focus_handle(),
             scroll: Scroller::default(),
             side_scroll: Scroller::default(),
+            news_scroll: Scroller::default(),
         };
         for &(key, label, example, slot) in FIELDS {
             let field = cx.new(|cx| {

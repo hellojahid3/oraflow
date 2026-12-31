@@ -709,9 +709,10 @@ fn offer_update(app: &mut App) -> PathBuf {
     assert!(made.unwrap().success());
     let zip = fs::read(source.join("a.zip")).unwrap();
     let answer = format!(
-        r###"{{"tag_name":"v99.0.0","body":"## Fixes\r\n\r\n- **Import:** faster","assets":[{{"name":"{name}.zip",
+        r###"{{"tag_name":"v99.0.0","body":"## Fixes\r\n\r\n- **Import:** faster{}","assets":[{{"name":"{name}.zip",
         "size":{},"digest":"sha256:{}",
         "browser_download_url":"https://github.com/hellojahid3/oraflow/releases/download/v99.0.0/{name}.zip"}}]}}"###,
+        "\\r\\n- A change with a line about it".repeat(60),
         zip.len(),
         sha256(&zip).unwrap()
     );
@@ -742,13 +743,20 @@ fn one_click_installs_an_update(cx: &mut TestAppContext) {
     assert!(!app.shown("update-dot"));
     let exe = offer_update(&mut app);
     app.resize(560., 680.);
-    let bounds = ["update-later", "update-more", "update-start"].map(|id| app.cx.debug_bounds(id).unwrap());
+    let bounds = ["update-later", "update-news", "update-start"].map(|id| app.cx.debug_bounds(id).unwrap());
     assert!(bounds.iter().all(|button| button.top() == bounds[0].top() && button.right() <= px(552.)));
     app.click("update-later");
     assert!(!app.shown("update-bar") && app.shown("update-dot"));
     app.click("tab-settings");
-    assert!(app.shown("update-news"));
-    assert!(app.cx.debug_bounds("update-start").unwrap().right() <= px(552.));
+    let bounds = ["update-news", "update-start"].map(|id| app.cx.debug_bounds(id).unwrap());
+    assert!(bounds[0].top() == bounds[1].top() && bounds[0].right() < bounds[1].left());
+    assert!(bounds[1].right() <= px(552.) && !app.shown("dialog"));
+    app.click("update-news");
+    assert!(app.shown("dialog"));
+    let (dialog, close) = ["dialog", "close-news"].map(|id| app.cx.debug_bounds(id).unwrap()).into();
+    assert!(close.bottom() <= dialog.bottom() && dialog.bottom() <= px(680.) && dialog.size.height > px(400.));
+    app.click("close-news");
+    assert!(!app.shown("dialog"));
     app.click("update-start");
     app.wait("restart", |shell| matches!(shell.update, Update::None));
     assert_eq!(fs::read_to_string(exe).unwrap(), "MZ new");
