@@ -1,6 +1,6 @@
 [package]
 name = "oraflow"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Imports and exports classic Oracle dump files with imp.exe and exp.exe"
 license = "MIT"
