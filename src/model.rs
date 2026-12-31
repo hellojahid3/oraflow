@@ -110,6 +110,10 @@ impl Strategy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImportForm {
+    /**
+     * Never saved. The user picks the file for every import.
+     */
+    #[serde(skip)]
     pub dump: String,
     pub mode: Mode,
     pub tables: String,

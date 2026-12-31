@@ -11,7 +11,9 @@ use std::time::Duration;
 use oraflow::model::{Mode, Settings, SqlSource, SqlTask, Strategy};
 use oraflow::secret::Secret;
 use oraflow::storage::AppPaths;
-use oraflow::workflow::{self, Confirmation, End, Event, Job, Kind, Passwords, RunResult, Status, export, import};
+use oraflow::workflow::{
+    self, Confirmation, End, Event, Job, Kind, Passwords, Resume, RunResult, Status, export, import,
+};
 
 const PASSWORDS: [&str; 4] = ["AdminPw#1", "ImportPw#2", "ExportPw#3", "NewPw#4"];
 
@@ -20,6 +22,7 @@ struct Bench {
     settings: Settings,
     low_space: u64,
     confirm: bool,
+    resume: Resume,
 }
 
 struct Report {
@@ -36,7 +39,7 @@ impl Bench {
      */
     fn new(options: &str) -> Self {
         let (dir, settings) = common::mock_tools(options);
-        Self { dir, settings, low_space: 0, confirm: true }
+        Self { dir, settings, low_space: 0, confirm: true, resume: Resume::default() }
     }
 
     /**
@@ -63,6 +66,16 @@ impl Bench {
             stop_on_failure,
         });
         self
+    }
+
+    /**
+     * Get ready to retry a failed run with these mock options, and forget the recorded calls.
+     */
+    fn retry(&mut self, failed: &Report, options: &str) {
+        let (settings, resume) = import::resume(&self.settings, &self.resume, &failed.result, &self.settings).unwrap();
+        (self.settings, self.resume) = (settings, resume);
+        fs::write(self.dir.path().join("mock.txt"), options).unwrap();
+        fs::remove_file(self.dir.path().join("calls.txt")).unwrap();
     }
 
     /**
@@ -98,7 +111,7 @@ impl Bench {
      */
     fn confirmation(&self, kind: Kind) -> Confirmation {
         if self.confirm && kind == Kind::Import {
-            import::required_confirmation(&self.settings)
+            import::required_confirmation(&self.settings, self.resume.from)
         } else {
             Confirmation::default()
         }
@@ -113,6 +126,7 @@ impl Bench {
             settings: self.settings.clone(),
             passwords: Passwords { admin, import, export, new_user },
             confirmation,
+            resume: self.resume.clone(),
             paths: self.paths(),
             low_space: self.low_space,
         };
@@ -120,7 +134,7 @@ impl Bench {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         thread::spawn(move || workflow::run(kind, job, tx, flag));
-        let mut steps = vec![Status::Pending; workflow::plan(kind, &self.settings).len()];
+        let mut steps = vec![Status::Pending; workflow::plan(kind, &self.settings, self.resume.from).len()];
         let mut output = String::new();
         loop {
             match rx.recv_timeout(Duration::from_secs(40)).expect("the run hangs") {
@@ -196,7 +210,15 @@ fn drop_and_recreate_runs_in_order() {
     let bench = Bench::new("exists=HR_TEST\nname=Role CONNECT\necho").recreate().task("TASK_SECRET pin;", true);
     let report = bench.run(Kind::Import);
     report.ended(End::Success);
-    report.order(&["KILL SESSION", "DROP USER \"HR_TEST\"", "CREATE USER", "GRANT ", "Import args", "TASK_SECRET"]);
+    report.order(&[
+        "KILL SESSION",
+        "DROP USER \"HR_TEST\"",
+        "CREATE USER",
+        "GRANT ",
+        "Import args",
+        "CURRENT_SCHEMA = \"HR_TEST\";",
+        "TASK_SECRET",
+    ]);
     assert!(report.calls.contains("Import args: PARFILE=run.par"));
     assert_eq!(report.calls.matches("sqlplus args: -S /nolog").count(), 1);
     assert!(report.calls.contains("sqlplus args: -R 3 -S /nolog"));
@@ -206,6 +228,94 @@ fn drop_and_recreate_runs_in_order() {
     }
     let left = fs::read_dir(bench.paths().logs()).unwrap().count();
     assert_eq!(left, 1, "only the log stays, not the parameter file");
+}
+
+/**
+ * A retry after a failed SQL task runs only that task and the ones after it. The import is not repeated.
+ */
+#[test]
+fn retry_goes_on_at_the_failed_task() {
+    let options = "exists=HR_TEST\nname=Role CONNECT";
+    let mut bench = Bench::new(options).recreate().task("TASK_1;", true).task("TASK_FAIL;", true).task("TASK_3;", true);
+    let failed = bench.run(Kind::Import);
+    failed.ended(End::Failed);
+    assert_eq!(failed.result.failed_step, Some("Post-import SQL"));
+    bench.settings.tasks[1].source = SqlSource::Inline("TASK_2;".into());
+    bench.retry(&failed, &format!("{options}\nadmin=denied"));
+    let denied = bench.run(Kind::Import);
+    assert_eq!(denied.result.failed_step, Some("Test admin connection"));
+    bench.retry(&denied, options);
+    assert!(import::required_confirmation(&bench.settings, bench.resume.from).risks.is_empty());
+    let report = bench.run(Kind::Import);
+    report.ended(End::Success);
+    report.order(&["TASK_2", "TASK_3"]);
+    for done in ["KILL SESSION", "DROP USER", "CREATE USER", "GRANT ", "Import args", "TASK_1"] {
+        assert!(!report.calls.contains(done), "{done} ran again:\n{}", report.calls);
+    }
+}
+
+/**
+ * A failed import starts over when it recreates its user. Otherwise it goes on, and what is left there is a risk.
+ */
+#[test]
+fn retry_of_a_failed_import() {
+    let mut fresh = Bench::new("exists=HR_TEST\nname=Role CONNECT\ntool=fail").recreate();
+    let failed = fresh.run(Kind::Import);
+    assert_eq!(failed.result.failed_step, Some("Import dump"));
+    fresh.retry(&failed, "exists=HR_TEST\nname=Role CONNECT");
+    let report = fresh.run(Kind::Import);
+    report.ended(End::Success);
+    report.order(&["DROP USER", "CREATE USER", "Import args"]);
+
+    let mut kept = Bench::new("exists=HR\ntool=fail");
+    let failed = kept.run(Kind::Import);
+    kept.settings.tasks = Bench::new("").task("TASK_1;", true).settings.tasks;
+    assert!(import::required_confirmation(&kept.settings, Some("Verify target schema")).tasks.is_empty());
+    kept.settings.tasks.clear();
+    kept.retry(&failed, "exists=HR");
+    let confirmation = kept.confirmation(Kind::Import);
+    assert!(confirmation.risks[0].starts_with("Retry: "));
+    kept.run_confirmed(Kind::Import, Confirmation::default(), None).ended(End::Failed);
+    kept.run(Kind::Import).ended(End::Success);
+
+    let mut other = kept.settings.clone();
+    other.import.from_user = "SALES".into();
+    assert!(import::resume(&kept.settings, &kept.resume, &failed.result, &other).is_err());
+}
+
+/**
+ * When a retry has to create the user, the user must be gone. After that step it must exist.
+ */
+#[test]
+fn retry_knows_whether_the_user_exists() {
+    let names = "\nname=Role CONNECT";
+    for (from, exists, end) in [
+        ("Create user", "", End::Success),
+        ("Create user", "exists=HR_TEST", End::Failed),
+        ("Grant roles", "exists=HR_TEST", End::Success),
+        ("Grant roles", "", End::Failed),
+    ] {
+        let mut bench = Bench::new(&format!("{exists}{names}")).recreate();
+        bench.resume.from = Some(from);
+        let report = bench.run(Kind::Import);
+        report.ended(end);
+        assert!(!report.calls.contains("DROP USER"));
+        assert_eq!(report.calls.contains("CREATE USER"), from == "Create user" && end == End::Success);
+    }
+}
+
+/**
+ * A task works in the schema that was imported. A full import has no single schema, so nothing is set.
+ */
+#[test]
+fn tasks_run_in_the_target_schema() {
+    let mut bench = Bench::new("exists=HR").task("TASK_1;", true);
+    let one = bench.run(Kind::Import);
+    one.ended(End::Success);
+    one.order(&["CURRENT_SCHEMA = \"HR\";", "TASK_1"]);
+    bench.settings.import.mode = Mode::Full;
+    let full = bench.run(Kind::Import);
+    assert!(full.calls.contains("TASK_1") && full.calls.matches("CURRENT_SCHEMA").count() <= 1, "{}", full.calls);
 }
 
 /**

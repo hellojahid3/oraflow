@@ -80,7 +80,10 @@ impl Shell {
                     Ok(files) => Update::Ready(release, files),
                     Err(error) => Update::Failed(release, format!("{error:#}")),
                 };
-                let busy = shell.run.is_some() || shell.dialog.is_some() || shell.has_unsaved_changes(cx);
+                let busy = shell.run.is_some()
+                    || shell.dialog.is_some()
+                    || !shell.settings.import.dump.is_empty()
+                    || shell.has_unsaved_changes(cx);
                 if !busy {
                     shell.restart_updated(cx);
                 }

@@ -25,12 +25,16 @@ fn open<'a>(options: &str, cx: &'a mut TestAppContext, change: fn(&mut Settings)
     settings.export.folder = dir.path().join("out").display().to_string();
     change(&mut settings);
     let paths = AppPaths::in_folder(dir.path().join("data"));
+    let dump = PathBuf::from(&settings.import.dump);
     storage::save(&paths, &settings.into()).unwrap();
     cx.executor().allow_parking();
     cx.update(|cx| cx.bind_keys(key_bindings()));
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(paths, window, cx));
     let mut app = App { dir, shell, cx };
     app.resize(1300., 2600.);
+    if !dump.as_os_str().is_empty() {
+        app.shell.update(app.cx, |shell, cx| shell.set_dump(&dump, cx));
+    }
     app
 }
 
@@ -353,6 +357,7 @@ fn exported_file_can_be_imported_next(cx: &mut TestAppContext) {
     assert!(matches!(app.finish(), End::Success | End::Warning));
     app.click("import-dump");
     assert!(app.shown("run-import"));
+    app.click("save-options");
     let form = app.read(|shell| shell.settings.import.clone());
     assert_eq!((PathBuf::from(form.dump), form.from_user.as_str()), (path, "HR"));
 }
@@ -739,7 +744,7 @@ fn offer_update(app: &mut App) -> PathBuf {
  */
 #[gpui::test]
 fn one_click_installs_an_update(cx: &mut TestAppContext) {
-    let mut app = open("", cx, |_| {});
+    let mut app = open("", cx, |settings| settings.import.dump.clear());
     assert!(!app.shown("update-dot"));
     let exe = offer_update(&mut app);
     app.resize(560., 680.);
@@ -835,4 +840,72 @@ fn a_changed_download_is_not_installed(cx: &mut TestAppContext) {
     assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
     app.click("update-more");
     assert!(app.shown("update-again") && !app.shown("update-bar"));
+}
+
+/**
+ * Saving keeps the options but not the dump file. The file stays on the screen, and an update waits because of it.
+ */
+#[gpui::test]
+fn the_dump_file_is_not_saved(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR", cx, |_| {});
+    app.click("advanced-import");
+    app.write("im.from", "SALES");
+    app.click("save-options");
+    assert!(app.read(|shell| shell.settings.import.dump.ends_with("a.dmp")), "the file must stay on the screen");
+    assert!(app.read(|shell| shell.profiles.current().settings.import.dump.is_empty()));
+    let saved = storage::load(&AppPaths::in_folder(app.dir.path().join("data"))).0;
+    let form = &saved.current().settings.import;
+    assert_eq!((form.dump.as_str(), form.from_user.as_str()), ("", "SALES"));
+    let exe = offer_update(&mut app);
+    app.click("update-start");
+    app.wait("download", |shell| matches!(shell.update, Update::Ready(..)));
+    assert_eq!(fs::read_to_string(exe).unwrap(), "old");
+}
+
+/**
+ * After a failed task the SQL can be corrected on its tab, and Retry finishes the run without importing again.
+ */
+#[gpui::test]
+fn a_failed_run_can_be_retried(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR", cx, |settings| {
+        settings.tasks.push(SqlTask {
+            name: "Reset".into(),
+            source: SqlSource::Inline("TASK_FAIL;".into()),
+            enabled: true,
+            stop_on_failure: true,
+        });
+    });
+    app.type_passwords();
+    app.click("tab-import");
+    app.click("run-import");
+    app.click("accept-tasks");
+    app.click("start-run");
+    assert_eq!(app.finish(), End::Failed);
+    app.shell.update(app.cx, |shell, _| shell.settings.tasks[0].source = SqlSource::Inline("TASK_2;".into()));
+    app.click("retry-run");
+    app.click("accept-tasks");
+    app.click("start-run");
+    assert_eq!(app.finish(), End::Success);
+    assert!(!app.shown("retry-run"));
+    let calls = app.calls();
+    assert!(calls.contains("TASK_2") && calls.matches("Import args").count() == 1, "{calls}");
+}
+
+/**
+ * A retried export gets a new file name, because the failed one left its file behind.
+ */
+#[gpui::test]
+fn a_failed_export_is_retried_into_a_new_file(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR\ntool=fail", cx, |_| {});
+    app.type_passwords();
+    app.click("tab-export");
+    app.click("run-export");
+    app.click("start-run");
+    assert_eq!(app.finish(), End::Failed);
+    fs::write(app.dir.path().join("mock.txt"), "exists=HR").unwrap();
+    app.click("retry-run");
+    app.click("start-run");
+    assert!(matches!(app.finish(), End::Success | End::Warning));
+    let dump = app.read(|shell| shell.run.as_ref().unwrap().result.as_ref().unwrap().dump.clone());
+    assert!(dump[0].display().to_string().ends_with("_retry1.dmp"), "{dump:?}");
 }

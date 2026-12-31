@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Retry after a failure. The checks run again, then the import goes on at the step that failed. You can correct a SQL task
+  first, and tasks that are done are not repeated. An import that recreates its user starts again with an empty user, and a
+  failed export starts again with a new file name.
+- SQL tasks run in the target schema, so `UPDATE users` finds the imported table without a schema name. A task that calls
+  something of `SYS` without a public name, such as `UTL_RECOMP`, now needs the `SYS.` prefix.
+- The dump file to import is no longer saved with the options. You choose it for every import.
+
 ## 0.2.0 - 2026-12-31
 
 - Updates inside the app: OraFlow looks for a new version when it starts, and one click downloads, checks and installs it.

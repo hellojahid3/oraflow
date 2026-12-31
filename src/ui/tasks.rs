@@ -98,7 +98,7 @@ impl Shell {
                 s.edit_task(None, window, cx);
             },
         ));
-        let detail = "Runs in this order as SYSDBA after a successful import.".to_string();
+        let detail = "Runs in this order as SYSDBA, in the target schema, after a successful import.".to_string();
         self.page(heading("Post-import script", Some(detail), vec![add], p), vec![any(body)], None, p, window)
     }
 

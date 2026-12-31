@@ -129,12 +129,13 @@ impl Shell {
     }
 
     /**
-     * Whether the screens differ from what is saved. The suggested export file name does not count.
+     * Whether the screens differ from what is saved. The files of a run, which are not saved, do not count.
      */
     pub fn has_unsaved_changes(&self, cx: &Context<Self>) -> bool {
         let plain = |settings: &Settings| {
             let mut settings = settings.clone();
             settings.export.path.clear();
+            settings.import.dump.clear();
             settings
         };
         plain(&self.settings) != plain(&self.profiles.current().settings)

@@ -117,7 +117,7 @@ fn sqlplus(mock: &Mock, args: &[String]) {
         return;
     }
     println!("ERROR:\nORA-28002: the password will expire within 7 days\n\nConnected.");
-    for word in ["KILL SESSION", "DROP USER", "CREATE USER", "GRANT ", "TASK_"] {
+    for word in ["KILL SESSION", "DROP USER", "CREATE USER", "GRANT ", "CURRENT_SCHEMA", "TASK_"] {
         if let Some(at) = script.find(word) {
             mock.record(&format!("sql: {}", script[at..].lines().next().unwrap()));
         }
