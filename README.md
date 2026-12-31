@@ -61,11 +61,12 @@ The program is not signed, so Windows may show an "Unknown publisher" warning th
 ## Updates
 
 OraFlow asks GitHub for the latest release each time it starts. When there is a newer one, a bar under the tabs offers
-it. **Update** downloads it while you go on working, checks its SHA-256 checksum, and starts the new version. If a run is
-going on or something is not saved, OraFlow waits until you press **Restart now**. Your `oraflow.dat` is not touched.
+it, and the cog at the right of the tabs gets a dot. **Update** downloads it while you go on working, checks its SHA-256
+checksum, and starts the new version. If a run is going on or something is not saved, OraFlow waits until you press
+**Restart now**. Your `oraflow.dat` is not touched.
 
-Without internet access nothing is shown. You can also press **Check for updates** on the **Connections** tab. Version
-0.1.1 and older have no updater, so replace `oraflow.exe` yourself once.
+Without internet access nothing is shown. The cog opens your version, a **Check for updates** button and what a new
+version changes. Version 0.1.1 and older have no updater, so replace `oraflow.exe` yourself once.
 
 If a new version does not open, delete `oraflow.exe` and rename `oraflow.old` beside it to `oraflow.exe`.
 

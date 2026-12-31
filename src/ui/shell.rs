@@ -43,6 +43,7 @@ pub enum View {
     Connections,
     Tasks,
     Profiles,
+    Settings,
 }
 
 type Slot = fn(&mut Settings) -> &mut String;
@@ -130,6 +131,10 @@ pub struct Shell {
     pub tools: [Check; 3],
     pub tests: [Check; 3],
     pub update: Update,
+    /**
+     * The user closed the update bar. The dot on the cog stays.
+     */
+    pub update_later: bool,
     pub updater: Updater,
     toast: Option<SharedString>,
     toast_timer: Task<()>,
@@ -175,6 +180,7 @@ impl Shell {
             tools: Default::default(),
             tests: Default::default(),
             update: Update::default(),
+            update_later: false,
             updater: Updater::default(),
             toast: None,
             toast_timer: Task::ready(()),
@@ -710,19 +716,7 @@ impl Shell {
      * The tabs at the top of the window.
      */
     fn navigation(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut bar = div()
-            .id("tabs")
-            .flex_none()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .px(EDGE)
-            .py(px(4.))
-            .bg(p.card)
-            .border_b_1()
-            .border_color(p.line)
-            .overflow_x_scroll();
+        let mut bar = div().id("tabs").flex_1().min_w_0().flex().items_center().gap(px(2.)).overflow_x_scroll();
         for (id, view, label, shape, kind) in [
             ("tab-import", View::Import, "Import", widgets::IMPORT, Some(Kind::Import)),
             ("tab-export", View::Export, "Export", widgets::EXPORT, Some(Kind::Export)),
@@ -737,7 +731,7 @@ impl Shell {
                     .id(id)
                     .debug_selector(move || id.into())
                     .role(Role::Tab)
-                    .aria_label(label)
+                    .aria_label(if running { format!("{label} (running)") } else { label.to_string() })
                     .aria_selected(on)
                     .tab_index(0)
                     .flex()
@@ -755,11 +749,58 @@ impl Shell {
                     .when(!on, |this| this.hover(move |style| style.bg(p.track)))
                     .focus_visible(move |style| style.border_color(p.ink))
                     .child(icon(shape, 16.).text_color(if on { p.accent } else { p.mute }))
-                    .child(if running { format!("{label} (running)") } else { label.to_string() })
+                    .child(label)
+                    .children(running.then(|| div().flex_none().size(px(8.)).rounded_full().bg(p.accent)))
                     .on_click(cx.listener(move |shell, _, _, cx| shell.show(view, cx))),
             );
         }
-        bar
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .px(EDGE)
+            .py(px(4.))
+            .bg(p.card)
+            .border_b_1()
+            .border_color(p.line)
+            .child(bar)
+            .child(self.settings_tab(p, cx))
+    }
+
+    /**
+     * The cog at the right end of the tabs. A dot on it tells about an update.
+     */
+    fn settings_tab(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.view == View::Settings;
+        let news = self.has_update();
+        let label = if news { "Settings, update available" } else { "Settings" };
+        let dot = div().absolute().top(px(3.)).right(px(3.)).size(px(8.)).rounded_full().bg(p.accent);
+        div()
+            .id("tab-settings")
+            .debug_selector(|| "tab-settings".into())
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(on)
+            .tab_index(0)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(32.))
+            .rounded(RADIUS)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .when(on, |this| this.bg(p.soft))
+            .when(!on, |this| this.hover(move |style| style.bg(p.track)))
+            .focus_visible(move |style| style.border_color(p.ink))
+            .child(icon(widgets::COG, 18.).text_color(if on { p.accent } else { p.mute }))
+            .children(news.then(|| dot.debug_selector(|| "update-dot".into())))
+            .tooltip(move |_, cx| cx.new(|_| widgets::Tip(label)).into())
+            .on_click(cx.listener(|shell, _, _, cx| shell.show(View::Settings, cx)))
     }
 }
 
@@ -849,6 +890,7 @@ impl Render for Shell {
             View::Connections => self.connections_page(p, window, cx),
             View::Tasks => self.tasks_page(p, window, cx),
             View::Profiles => self.profiles_page(p, window, cx),
+            View::Settings => self.settings_page(p, window, cx),
         };
         let dialog = self.dialog_view(p, cx).map(|content| {
             div()

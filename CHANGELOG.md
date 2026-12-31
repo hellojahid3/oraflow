@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Updates inside the app: OraFlow looks for a new version when it starts, and one click downloads, checks and installs it.
-  It never restarts during a run or drops unsaved changes. The Connections tab shows the version and a button to check.
+  It never restarts during a run or drops unsaved changes. A cog at the right of the tabs opens the version, a button to
+  check, and what the new version changes.
 
 ## 0.1.1 - 2026-12-29
 

@@ -3,7 +3,6 @@ use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 use super::profiles::Next;
 use super::shell::Shell;
 use super::theme::{GAP, Palette};
-use super::update::news;
 use super::widgets::{self, Look, Tone, any, button, facts, labelled, note, segments, small, tick, toggle, with_icon};
 use crate::model::Mode;
 use crate::workflow::{Job, Kind, import};
@@ -34,13 +33,6 @@ pub enum Dialog {
      * The profile in use has unsaved changes. `Next` is done after the answer.
      */
     Unsaved(Next),
-    /**
-     * What a new version of the app changes.
-     */
-    News {
-        version: String,
-        notes: String,
-    },
     Task {
         index: Option<usize>,
         from_file: bool,
@@ -70,7 +62,6 @@ impl Shell {
             Dialog::DeleteProfile(index) => self.delete_question(*index, p, cx),
             Dialog::ResetProfile(index) => self.reset_question(*index, p, cx),
             Dialog::Unsaved(next) => self.unsaved_question(*next, p, cx),
-            Dialog::News { version, notes } => news(version, notes, p, cx),
             Dialog::Task { index, from_file, enabled, stop } => {
                 self.task_editor(index.is_some(), *from_file, *enabled, *stop, p, cx)
             }

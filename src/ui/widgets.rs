@@ -128,7 +128,7 @@ pub fn icon_button(
 /**
  * The name of an icon button, shown while the mouse rests on it.
  */
-struct Tip(&'static str);
+pub struct Tip(pub &'static str);
 
 impl Render for Tip {
     /**
@@ -689,6 +689,9 @@ pub const TRASH: &str = shape!(r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10
 pub const SAVE: &str = shape!(r#"<path d="M5 4h11l4 4v12H4V5a1 1 0 0 1 1-1zM8 4v5h7V4M8 20v-6h8v6"/>"#);
 pub const FOLDER: &str = shape!(r#"<path d="M3 19V6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10z"/>"#);
 pub const RESET: &str = shape!(r#"<path d="M4 4v5h5M4.6 9a8 8 0 1 1-.6 4"/>"#);
+pub const COG: &str = shape!(
+    r#"<circle cx="12" cy="12" r="3"/><path d="M10.4 3h3.2l.5 2.6 1.9 1.1 2.5-.9 1.6 2.8-2 1.7v2.4l2 1.7-1.6 2.8-2.5-.9-1.9 1.1-.5 2.6h-3.2l-.5-2.6L8 16.3l-2.5.9-1.6-2.8 2-1.7v-2.4l-2-1.7 1.6-2.8 2.5.9 1.9-1.1z"/>"#
+);
 pub const PLAY: &str = shape!(r#"<path d="M7 4.5v15l12-7.5z"/>"#);
 pub const STOP: &str = shape!(r#"<path d="M6 6h12v12H6z"/>"#);
 pub const PLUS: &str = shape!(r#"<path d="M12 5v14M5 12h14"/>"#);
