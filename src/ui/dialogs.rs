@@ -270,6 +270,9 @@ fn confirm(
             parts.push(any("The source database will not be changed."));
         }
     }
+    if let Some(step) = job.resume.from {
+        parts.push(any(format!("Retry: goes on at \"{step}\". The checks run again, the steps already done do not.")));
+    }
     if !risks.is_empty() {
         parts.push(any(note(Tone::Bad, p)
             .child(div().font_weight(FontWeight::SEMIBOLD).child("This cannot be undone"))

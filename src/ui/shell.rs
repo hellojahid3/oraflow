@@ -21,7 +21,7 @@ use crate::secret::Secret;
 use crate::storage::{self, AppPaths};
 use crate::update::Updater;
 use crate::workflow::import::{self, DumpInfo};
-use crate::workflow::{self, Confirmation, Job, Kind, LOW_SPACE, Passwords, export};
+use crate::workflow::{self, Confirmation, Job, Kind, LOW_SPACE, Passwords, Resume, export};
 
 actions!(oraflow, [FocusNext, FocusPrevious, CloseDialog]);
 
@@ -494,9 +494,10 @@ impl Shell {
     }
 
     /**
-     * Write all profiles to the settings file.
+     * Write all profiles to the settings file. The chosen dump file is not part of a profile.
      */
-    pub fn save_profiles(&mut self, next: Profiles, cx: &mut Context<Self>) -> bool {
+    pub fn save_profiles(&mut self, mut next: Profiles, cx: &mut Context<Self>) -> bool {
+        next.current_mut().settings.import.dump.clear();
         let result = storage::save(&self.paths, &next);
         match &result {
             Ok(()) => self.profiles = next,
@@ -549,7 +550,10 @@ impl Shell {
                 return cx.notify();
             }
         }
-        match self.job(kind, cx).and_then(|job| workflow::precheck(kind, &job).map(|()| job)) {
+        match self
+            .job(kind, self.settings.clone(), Resume::default(), cx)
+            .and_then(|job| workflow::precheck(kind, &job).map(|()| job))
+        {
             Ok(job) => {
                 self.problem = None;
                 self.open_dialog(Dialog::Confirm { kind, job: Box::new(job), risks: false, tasks: false }, window, cx);
@@ -562,12 +566,11 @@ impl Shell {
     }
 
     /**
-     * Collect the settings, passwords and required confirmation for a run.
+     * Collect the passwords and required confirmation for a run with these settings.
      */
-    fn job(&self, kind: Kind, cx: &App) -> Result<Job> {
-        let new_user = &self.settings.import.new_user_password;
+    pub fn job(&self, kind: Kind, settings: Settings, resume: Resume, cx: &App) -> Result<Job> {
+        let new_user = &settings.import.new_user_password;
         Ok(Job {
-            settings: self.settings.clone(),
             passwords: Passwords {
                 admin: self.password(0, cx),
                 import: self.password(1, cx),
@@ -575,9 +578,11 @@ impl Shell {
                 new_user: (!new_user.is_empty()).then(|| Secret::new(new_user.clone())),
             },
             confirmation: match kind {
-                Kind::Import => import::required_confirmation(&self.settings),
+                Kind::Import => import::required_confirmation(&settings, resume.from),
                 Kind::Export => Confirmation::default(),
             },
+            settings,
+            resume,
             paths: self.paths.clone(),
             low_space: LOW_SPACE,
         })
@@ -695,7 +700,7 @@ impl Shell {
      * The planned steps, with skipped ones and why.
      */
     pub fn plan_list(&self, kind: Kind, p: Palette) -> AnyElement {
-        any(div().children(workflow::plan(kind, &self.settings).into_iter().map(|step| {
+        any(div().children(workflow::plan(kind, &self.settings, None).into_iter().map(|step| {
             let (mark, colors, ink) = match (&step.skip, step.risky) {
                 (Some(_), _) => (Mark::Dash, (p.track, p.mute), p.mute),
                 (None, true) => (Mark::Alert, (p.bad_back, p.bad), p.bad),

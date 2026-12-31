@@ -120,6 +120,25 @@ pub struct RunResult {
      * Files left by a failed export. Only files this run created are listed.
      */
     pub incomplete: Vec<PathBuf>,
+    /**
+     * The text of every SQL task that is done, so a retry does not run it again.
+     */
+    pub done: Vec<String>,
+}
+
+/**
+ * Where a retry goes on after a failed run. The default is a run from the start.
+ */
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Resume {
+    /**
+     * The first step that changes the database again. The ones before it are done.
+     */
+    pub from: Option<&'static str>,
+    /**
+     * The text of the SQL tasks that are done.
+     */
+    pub done: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -148,16 +167,17 @@ pub struct Job {
     pub settings: Settings,
     pub passwords: Passwords,
     pub confirmation: Confirmation,
+    pub resume: Resume,
     pub paths: AppPaths,
     pub low_space: u64,
 }
 
 /**
- * The steps of a run with these settings.
+ * The steps of a run with these settings. A retry goes on at `from`.
  */
-pub fn plan(kind: Kind, settings: &Settings) -> Vec<PlannedStep> {
+pub fn plan(kind: Kind, settings: &Settings, from: Option<&str>) -> Vec<PlannedStep> {
     match kind {
-        Kind::Import => import::plan(settings),
+        Kind::Import => import::plan(settings, from),
         Kind::Export => export::plan(settings),
     }
 }
@@ -187,11 +207,12 @@ fn failed(step: Option<&'static str>, message: String) -> RunResult {
     RunResult {
         end: End::Failed,
         failed_step: step,
-        next: advice(&message),
+        next: advice(step, &message),
         message,
         log: None,
         dump: Vec::new(),
         incomplete: Vec::new(),
+        done: Vec::new(),
     }
 }
 
@@ -199,13 +220,13 @@ fn failed(step: Option<&'static str>, message: String) -> RunResult {
  * Take the lock, open the log and run every step. The lock is freed at the end, even after a crash.
  */
 fn execute(kind: Kind, job: &Job, events: &Sender<Event>, cancel: &AtomicBool) -> RunResult {
-    let steps = plan(kind, &job.settings);
+    let steps = plan(kind, &job.settings, job.resume.from);
     let prepared = lock(&job.paths).and_then(|lock| Ok((lock, RunLog::create(kind, &job.paths)?)));
     let (_lock, log) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             let _ = events.send(Event::Step(0, Status::Failed));
-            return failed(Some(CONFIGURATION), format!("{error:#}"));
+            return RunResult { done: job.resume.done.clone(), ..failed(Some(CONFIGURATION), format!("{error:#}")) };
         }
     };
     let log_path = log.path.clone();
@@ -219,8 +240,12 @@ fn execute(kind: Kind, job: &Job, events: &Sender<Event>, cancel: &AtomicBool) -
         stopped: None,
         dump: Vec::new(),
         incomplete: Vec::new(),
+        done: job.resume.done.clone(),
     };
     runner.line(&format!("{} started. Passwords are hidden in this output.", kind.label()));
+    if let Some(step) = job.resume.from {
+        runner.line(&format!("Retry of a failed run. It goes on at: {step}"));
+    }
     let _ = match kind {
         Kind::Import => import::run(&mut runner),
         Kind::Export => export::run(&mut runner),
@@ -294,6 +319,7 @@ pub struct Runner<'a> {
     stopped: Option<Stopped>,
     dump: Vec<PathBuf>,
     incomplete: Vec<PathBuf>,
+    done: Vec<String>,
 }
 
 impl Runner<'_> {
@@ -409,6 +435,7 @@ impl Runner<'_> {
         }
         result.dump = std::mem::take(&mut self.dump);
         result.incomplete = std::mem::take(&mut self.incomplete);
+        result.done = std::mem::take(&mut self.done);
         self.line(match result.end {
             End::Success => "Finished successfully.",
             End::Warning => "Finished with warnings.",
@@ -596,7 +623,7 @@ pub fn test_connection(sqlplus: &Path, logon: &Secret) -> Result<String> {
 /**
  * Suggest what to do about a failure, from the Oracle code in the message.
  */
-fn advice(message: &str) -> String {
+fn advice(step: Option<&str>, message: &str) -> String {
     let known: &[(&str, &str)] = &[
         (
             "SP2-1503",
@@ -612,7 +639,10 @@ fn advice(message: &str) -> String {
         ("ORA-12170", "The server did not answer. Check the host, the network and the firewall."),
         ("ORA-12560", "Windows authentication works only on the database server. Use the SYS password instead."),
         ("ORA-01031", "This user lacks a privilege. Ask your DBA to grant it."),
-        ("ORA-01940", "The user is still connected. Turn on Disconnect target user sessions and try again."),
+        (
+            "ORA-01940",
+            "The user is still connected. Close the programs that use it, turn on Disconnect target user sessions, then press Retry.",
+        ),
         (
             "ORA-01555",
             "The export took too long for the undo data. Try again at a quieter time, or ask your DBA for more undo space.",
@@ -625,9 +655,10 @@ fn advice(message: &str) -> String {
         ("IMP-00009", "The dump file is damaged or not complete. Make a new export."),
         ("EXP-00002", "The dump file could not be written. Check the free space on the drive."),
     ];
-    known
-        .iter()
-        .find(|(code, _)| message.contains(code))
-        .map_or("Read the message, correct the cause and run it again. The log has the full output.", |(_, text)| text)
-        .to_string()
+    let other = if step == Some(import::POST) {
+        "The import itself is done. Correct the SQL on the Post script tab, then press Retry here."
+    } else {
+        "Read the message, correct the cause, then press Retry. The log has the full output."
+    };
+    known.iter().find(|(code, _)| message.contains(code)).map_or(other, |(_, text)| text).to_string()
 }

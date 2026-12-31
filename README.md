@@ -26,7 +26,10 @@ The screenshots use demo data and mock Oracle tools. The app follows the light o
 **Import**
 - Import a full dump, one schema or selected tables.
 - Import into the same user, another user, a new user, or a user that is dropped and created again.
-- Run your own SQL tasks as SYSDBA after the import, in the order you choose.
+- **Retry** a failed run from the step that failed. Steps that are done, such as dropping the user or a finished SQL task,
+  are not repeated.
+- Run your own SQL tasks as SYSDBA after the import, in the order you choose. Table names without a schema mean the
+  target schema. After a full import they mean `SYS`, so write the schema there.
 
 **Export**
 - Export schemas, tables or the full database, with a suggested file name and your own prefix.
@@ -62,8 +65,8 @@ The program is not signed, so Windows may show an "Unknown publisher" warning th
 
 OraFlow asks GitHub for the latest release each time it starts. When there is a newer one, a bar under the tabs offers
 it, and the cog at the right of the tabs gets a dot. **Update** downloads it while you go on working, checks its SHA-256
-checksum, and starts the new version. If a run is going on or something is not saved, OraFlow waits until you press
-**Restart now**. Your `oraflow.dat` is not touched.
+checksum, and starts the new version. If a run is going on, a dump file is chosen or something is not saved, OraFlow
+waits until you press **Restart now**. Your `oraflow.dat` is not touched.
 
 Without internet access nothing is shown. The cog opens your version and a **Check for updates** button.
 **What's new** shows what a new version changes. Version 0.1.1 and older have no updater, so replace `oraflow.exe`
@@ -78,7 +81,8 @@ If a new version does not open, delete `oraflow.exe` and rename `oraflow.old` be
 3. Open **Import** or **Export**, choose the file, and press the Execute button.
 4. Read the summary, set the ticks it asks for, and start.
 
-**Save options** on a screen keeps its values for the next time.
+**Save options** on a screen keeps its values for the next time. The dump file to import is not kept: you choose it for
+every import.
 
 Use **profiles** for several databases or projects. Each one has its own connections, passwords, options and SQL tasks.
 Press the check icon of a profile on the **Profiles** tab to fill in everything as you saved it there. You can add,

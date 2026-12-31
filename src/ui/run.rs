@@ -12,9 +12,9 @@ use super::dialogs::Dialog;
 use super::shell::{Shell, heading};
 use super::theme::{MONO, Palette, RADIUS};
 use super::widgets::{self, Look, Mark, Tone, any, button, card, group, note, progress, step_row, with_icon};
-use crate::model::Mode;
+use crate::model::{Mode, Settings};
 use crate::workflow::export::{delete_incomplete, size_text};
-use crate::workflow::{self, End, Event, Kind, RunResult, Status, import};
+use crate::workflow::{self, End, Event, Kind, Resume, RunResult, Status, import};
 
 struct StepView {
     name: &'static str,
@@ -26,6 +26,11 @@ struct StepView {
 pub struct RunView {
     pub kind: Kind,
     pub result: Option<RunResult>,
+    /**
+     * What this run was started with, for a retry.
+     */
+    settings: Settings,
+    resume: Resume,
     detail: String,
     /**
      * Written to the FILESIZE box when the new dump is imported.
@@ -95,6 +100,7 @@ impl RunView {
                         log: None,
                         dump: Vec::new(),
                         incomplete: Vec::new(),
+                        done: Vec::new(),
                     });
                     return false;
                 }
@@ -124,7 +130,7 @@ impl Shell {
         let owner = settings.export.owners.trim().to_string();
         let one_owner =
             settings.export.mode == Mode::Schema && !owner.contains(|c: char| c == ',' || c.is_whitespace());
-        let steps = workflow::plan(kind, settings)
+        let steps = workflow::plan(kind, settings, job.resume.from)
             .into_iter()
             .map(|step| StepView {
                 name: step.name,
@@ -138,6 +144,8 @@ impl Shell {
         self.run = Some(RunView {
             kind,
             result: None,
+            settings: settings.clone(),
+            resume: job.resume.clone(),
             detail,
             file_size: settings.export.file_size.trim().to_string(),
             owner: if one_owner { owner } else { String::new() },
@@ -167,6 +175,38 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /**
+     * Ask to confirm a retry of the failed run. An import goes on at the step that failed.
+     * An export starts over, with a new file name when the old one is taken.
+     */
+    fn retry_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = &self.run else { return };
+        let Some(result) = run.result.as_ref().filter(|result| result.end == End::Failed) else { return };
+        let kind = run.kind;
+        let plan = match kind {
+            Kind::Import => import::resume(&run.settings, &run.resume, result, &self.settings),
+            Kind::Export => {
+                let mut settings = self.settings.clone();
+                settings.export.path = free_path(settings.export.path.trim());
+                Ok((settings, Resume::default()))
+            }
+        };
+        let job = plan
+            .and_then(|(settings, resume)| self.job(kind, settings, resume, cx))
+            .and_then(|job| workflow::precheck(kind, &job).map(|()| job));
+        match job {
+            Ok(job) => {
+                self.open_dialog(Dialog::Confirm { kind, job: Box::new(job), risks: false, tasks: false }, window, cx)
+            }
+            Err(error) => {
+                if let Some(result) = self.run.as_mut().and_then(|run| run.result.as_mut()) {
+                    result.next = format!("Cannot retry: {error:#}");
+                }
+                cx.notify();
+            }
+        }
     }
 
     /**
@@ -245,7 +285,11 @@ impl Shell {
         let part = done as f32 / counted.len().max(1) as f32;
         let mut cards = vec![any(progress(part, if broken { p.bad } else { p.accent }, p))];
         if let Some(result) = &run.result {
-            cards.push(result_note(result, p));
+            let retry = (result.end == End::Failed && result.failed_step.is_some()).then(|| {
+                let label = with_icon(widgets::RESET, "Retry");
+                button("retry-run", label, Look::Primary, true, p, cx, |s, window, cx| s.retry_run(window, cx))
+            });
+            cards.push(result_note(result, retry.map(any), p));
             cards.extend(self.file_notes(run, result, p, cx));
         }
         let steps =
@@ -396,9 +440,21 @@ impl Shell {
 }
 
 /**
- * How the run ended and what to do next.
+ * The path itself, or one with a number when that file exists. A failed export leaves its file behind.
  */
-fn result_note(result: &RunResult, p: Palette) -> AnyElement {
+fn free_path(path: &str) -> String {
+    let base = path.strip_suffix(".dmp").unwrap_or(path);
+    let numbered = (1..1000).map(|number| format!("{base}_retry{number}.dmp"));
+    std::iter::once(path.to_string())
+        .chain(numbered)
+        .find(|path| !std::path::Path::new(path).exists())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/**
+ * How the run ended and what to do next, with the Retry button after a failure.
+ */
+fn result_note(result: &RunResult, retry: Option<AnyElement>, p: Palette) -> AnyElement {
     let tone = match result.end {
         End::Success => Tone::Good,
         End::Warning | End::Cancelled => Tone::Warn,
@@ -407,7 +463,8 @@ fn result_note(result: &RunResult, p: Palette) -> AnyElement {
     any(note(tone, p)
         .debug_selector(|| "result".into())
         .children(result.message.lines().map(|line| div().child(line.to_string())))
-        .when(!result.next.is_empty(), |this| this.child(result.next.clone())))
+        .when(!result.next.is_empty(), |this| this.child(result.next.clone()))
+        .children(retry.map(|retry| div().flex().pt(px(4.)).child(retry))))
 }
 
 /**

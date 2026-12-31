@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::{
-    COMPLETE, CONFIGURATION, Confirmation, Job, PROBE_TIMEOUT, PlannedStep, Probe, Runner, Stop, TOOLS, probe_sql,
+    COMPLETE, CONFIGURATION, Confirmation, Job, PROBE_TIMEOUT, PlannedStep, Probe, Resume, RunResult, Runner, Stop,
+    TOOLS, probe_sql,
 };
 use crate::model::{ImportForm, Mode, Settings, SqlSource, SqlTask, Strategy};
 use crate::oracle::{self, Tool};
@@ -22,8 +23,13 @@ const DROP: &str = "Drop user";
 const CREATE: &str = "Create user";
 const GRANT: &str = "Grant roles";
 const IMPORT: &str = "Import dump";
-const POST: &str = "Post-import SQL";
+pub(super) const POST: &str = "Post-import SQL";
 const VERIFY: &str = "Verify target schema";
+
+/**
+ * The steps that change the database, and the last look at it, in run order.
+ */
+const CHANGES: &[&str] = &[KILL, DROP, CREATE, GRANT, IMPORT, POST, VERIFY];
 
 const FULL_ROLES: &[&str] = &["DBA", "IMP_FULL_DATABASE"];
 const EXTRA: &[&str] = &[
@@ -78,13 +84,57 @@ impl Setup {
 }
 
 /**
- * What the user must accept before this import may start.
+ * The place of a step among those that change the database. The checks before them have none.
+ */
+fn rank(step: &str) -> Option<usize> {
+    CHANGES.iter().position(|name| *name == step)
+}
+
+/**
+ * Whether a run that goes on at `from` still has this step to do.
+ */
+fn still_runs(step: &str, from: Option<&str>) -> bool {
+    from.is_none_or(|from| rank(step) >= rank(from))
+}
+
+/**
+ * What a retry runs after `result`: the settings, and the step where it goes on.
+ * The checks always run again. Changes that are done are not repeated, so the retry must have the same target.
+ * An import that recreates its user starts over, because a half filled schema cannot be completed.
+ */
+pub fn resume(old: &Settings, was: &Resume, result: &RunResult, now: &Settings) -> Result<(Settings, Resume)> {
+    let failed = result.failed_step.filter(|step| rank(step) > rank(DROP));
+    let from = failed.into_iter().chain(was.from).max_by_key(|step| rank(step));
+    let Some(from) = from.filter(|step| *step != IMPORT || !Setup::of(&old.import).drop) else {
+        return Ok((now.clone(), Resume::default()));
+    };
+    let same = |settings: &Settings| {
+        let form = &settings.import;
+        let text = [&form.dump, &form.from_user, &form.tables].map(|text| text.trim().to_ascii_uppercase());
+        let connections = (settings.admin_uses_password, settings.admin.clone(), settings.import_connection.clone());
+        (text, target(form), form.mode, form.strategy, form.show, connections)
+    };
+    ensure!(
+        same(old) == same(now),
+        "The dump file, target or connection changed after this run, so it cannot go on. Start a new import."
+    );
+    let mut settings = now.clone();
+    let mut done = result.done.clone();
+    settings.tasks.retain(|task| {
+        let finished = task_body(task).ok().and_then(|(sql, _)| done.iter().position(|text| *text == sql));
+        !task.enabled || finished.map(|index| done.remove(index)).is_none()
+    });
+    Ok((settings, Resume { from: Some(from), done: result.done.clone() }))
+}
+
+/**
+ * What the user must accept before this import may start, or go on at `from`.
  * A file that cannot be read gives an empty text here; `check` reports it.
  */
-pub fn required_confirmation(settings: &Settings) -> Confirmation {
-    let tasks = settings.enabled_tasks();
+pub fn required_confirmation(settings: &Settings, from: Option<&str>) -> Confirmation {
+    let tasks = if still_runs(POST, from) { settings.enabled_tasks() } else { Vec::new() };
     let scripts = tasks.iter().map(|task| task_body(task).map(|(sql, _)| sql).unwrap_or_default()).collect();
-    Confirmation { risks: risks(settings), tasks, scripts }
+    Confirmation { risks: risks(settings, from), tasks, scripts }
 }
 
 /**
@@ -98,48 +148,55 @@ pub fn target(form: &ImportForm) -> String {
 /**
  * Every change that cannot be undone. The user must accept this exact list.
  */
-fn risks(settings: &Settings) -> Vec<String> {
+fn risks(settings: &Settings, from: Option<&str>) -> Vec<String> {
     let form = &settings.import;
     let (setup, target) = (Setup::of(form), target(form));
     let mut risks = Vec::new();
-    if form.mode == Mode::Full {
+    let imports = still_runs(IMPORT, from);
+    if from == Some(IMPORT) {
+        risks.push(
+            "Retry: what the failed import already made is still there. imp.exe skips tables that exist, so check the result"
+                .to_string(),
+        );
+    }
+    if imports && form.mode == Mode::Full {
         risks.push("Full import: writes to every schema in the dump file".to_string());
     }
-    if setup.kill {
+    if setup.kill && still_runs(KILL, from) {
         risks.push(format!("End all sessions of {target}"));
     }
-    if setup.drop {
+    if setup.drop && still_runs(DROP, from) {
         risks.push(format!("DROP USER {target} CASCADE: permanently deletes this user and every object it owns"));
     }
-    if setup.dba {
+    if setup.dba && still_runs(GRANT, from) {
         risks.push(format!("Grant the DBA role to {target}"));
     }
-    if form.ignore {
+    if imports && form.ignore {
         risks.push("IGNORE=Y: adds rows to tables that already exist, which can duplicate data".into());
     }
-    if form.destroy {
+    if imports && form.destroy {
         risks.push("DESTROY=Y: may overwrite existing tablespace data files".into());
     }
     risks
 }
 
 /**
- * The steps of an import, with the reason for each one that will be skipped.
+ * The steps of an import, with the reason for each one that will be skipped. A retry goes on at `from`.
  */
-pub fn plan(settings: &Settings) -> Vec<PlannedStep> {
+pub fn plan(settings: &Settings, from: Option<&str>) -> Vec<PlannedStep> {
     let form = &settings.import;
     let setup = Setup::of(form);
     let tasks = settings.tasks.iter().any(|task| task.enabled);
     let off = if form.mode == Mode::Full { "Not used for a full import" } else { "Turned off" };
     let grant = PlannedStep::only_if(GRANT, setup.grant || setup.dba, off);
-    vec![
+    let mut steps = vec![
         PlannedStep::new(CONFIGURATION),
         PlannedStep::new(DUMP),
         PlannedStep::new(TOOLS),
         PlannedStep::only_if(ADMIN, setup.any() || tasks, "Admin access is not needed"),
         PlannedStep::only_if(
             CONNECTION,
-            !imports_as_new_user(form, settings),
+            !imports_as_new_user(form, settings, from),
             "The import user does not exist yet. It is tested after it is created",
         ),
         PlannedStep::new(PRIVILEGES),
@@ -155,16 +212,25 @@ pub fn plan(settings: &Settings) -> Vec<PlannedStep> {
             if form.show { "Nothing is imported with SHOW" } else { "Not used for a full import" },
         ),
         PlannedStep::new(COMPLETE),
-    ]
+    ];
+    for step in &mut steps {
+        if step.skip.is_none() && rank(step.name).is_some() && !still_runs(step.name, from) {
+            step.skip = Some("Done before the retry");
+        }
+    }
+    steps
 }
 
 /**
- * The import user itself is the account this run will create.
+ * The import user itself is the account this run will create. A retry may find it dropped, or without its roles.
  */
-fn imports_as_new_user(form: &ImportForm, settings: &Settings) -> bool {
-    form.mode != Mode::Full
-        && form.strategy == Strategy::CreateNew
-        && settings.import_connection.user.trim().eq_ignore_ascii_case(&target(form))
+fn imports_as_new_user(form: &ImportForm, settings: &Settings, from: Option<&str>) -> bool {
+    let new = match from {
+        None => form.strategy == Strategy::CreateNew,
+        Some(CREATE | GRANT) => form.strategy.creates(),
+        Some(_) => false,
+    };
+    form.mode != Mode::Full && new && settings.import_connection.user.trim().eq_ignore_ascii_case(&target(form))
 }
 
 /**
@@ -360,9 +426,11 @@ pub fn run(r: &mut Runner) -> Result<(), Stop> {
     let form = &settings.import;
     let setup = Setup::of(form);
     let dump = PathBuf::from(form.dump.trim());
+    let from = job.resume.from;
+    let new_user = imports_as_new_user(form, settings, from);
 
     let mut checked = r.step(CONFIGURATION, |_| {
-        let required = required_confirmation(settings);
+        let required = required_confirmation(settings, from);
         ensure!(
             job.confirmation.scripts == required.scripts || job.confirmation.tasks != required.tasks,
             "A .sql file changed after you confirmed this run. Nothing was changed. Check the file and start again."
@@ -430,7 +498,6 @@ pub fn run(r: &mut Runner) -> Result<(), Stop> {
     })?;
 
     r.step(PRIVILEGES, |r| {
-        let new_user = imports_as_new_user(form, settings);
         if !admin.database.is_empty() && !new_user {
             same_database(&admin, &import)?;
         }
@@ -444,11 +511,14 @@ pub fn run(r: &mut Runner) -> Result<(), Stop> {
             checked.to
         );
         let exists = admin.users.contains(&checked.to) || import.users.contains(&checked.to);
-        match form.strategy {
-            Strategy::CreateNew => {
-                ensure!(!exists, "{} already exists. Pick another name, or choose another target option.", checked.to)
-            }
-            _ => ensure!(exists, "{} does not exist in the target database.", checked.to),
+        let expected = match from {
+            None => form.strategy != Strategy::CreateNew,
+            Some(step) => step != CREATE,
+        };
+        if expected {
+            ensure!(exists, "{} does not exist in the target database.", checked.to);
+        } else {
+            ensure!(!exists, "{} already exists. Pick another name, or choose another target option.", checked.to);
         }
         let own = settings.import_connection.user.trim().eq_ignore_ascii_case(&checked.to);
         ensure!(
@@ -466,7 +536,7 @@ pub fn run(r: &mut Runner) -> Result<(), Stop> {
     r.step(CREATE, |r| {
         let password = job.passwords.new_user.as_ref().context("New user password is required.")?;
         admin_sql(r, &create_sql(&checked, password))?;
-        if imports_as_new_user(form, settings) && !setup.grant && !setup.dba {
+        if new_user && !setup.grant && !setup.dba {
             bail!("{} cannot log on without a role. Turn on Grant roles to target user.", checked.to);
         }
         Ok(())
@@ -478,13 +548,13 @@ pub fn run(r: &mut Runner) -> Result<(), Stop> {
     })?;
     r.step(IMPORT, |r| {
         let logon = import_logon(r)?;
-        if imports_as_new_user(form, settings) {
+        if new_user {
             let created = Probe::read(&r.own_sql(&logon, &probe, Some(PROBE_TIMEOUT))?)?;
             same_database(&admin, &created)?;
         }
         r.oracle_tool(Tool::Imp, &checked.parameters, logon)
     })?;
-    r.step(POST, |r| run_tasks(r, &tasks))?;
+    r.step(POST, |r| run_tasks(r, &tasks, &checked.to))?;
     r.step(VERIFY, |r| {
         let logon = import_logon(r)?;
         let sql = format!(
@@ -605,13 +675,19 @@ fn create_sql(checked: &Checked, password: &Secret) -> String {
 
 /**
  * Run the user's SQL tasks in order. Each task decides whether its failure stops the rest.
+ * Names without a schema mean `schema`, the target of the import. A full import has none, so they mean SYS.
  */
-fn run_tasks(r: &mut Runner, tasks: &[(SqlTask, String, Option<PathBuf>)]) -> Result<()> {
+fn run_tasks(r: &mut Runner, tasks: &[(SqlTask, String, Option<PathBuf>)], schema: &str) -> Result<()> {
     let logon = admin_logon(r)?;
+    let enter = if schema.is_empty() {
+        String::new()
+    } else {
+        format!("SET FEEDBACK OFF\nALTER SESSION SET CURRENT_SCHEMA = \"{schema}\";\nSET FEEDBACK 6\n")
+    };
     for (task, sql, folder) in tasks {
         r.line(&format!("SQL task: {}", task.name));
         let folder = folder.clone().unwrap_or_else(|| r.job.paths.root.clone());
-        let outcome = r.task_sql(&logon, sql, &folder)?;
+        let outcome = r.task_sql(&logon, &format!("{enter}{sql}"), &folder)?;
         for line in outcome.lines.iter().filter(|line| oracle::safe_task_line(line)) {
             r.line(line);
         }
@@ -621,8 +697,9 @@ fn run_tasks(r: &mut Runner, tasks: &[(SqlTask, String, Option<PathBuf>)]) -> Re
             Some(error) => r.warn(format!("SQL task {} failed: {error}", task.name)),
             None if outcome.lines.iter().any(|line| line.contains("compilation errors")) => {
                 r.warn(format!("SQL task {} made an object with compilation errors.", task.name));
+                r.done.push(sql.clone());
             }
-            None => {}
+            None => r.done.push(sql.clone()),
         }
     }
     Ok(())
