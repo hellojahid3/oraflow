@@ -25,6 +25,7 @@ point a test at a real Oracle database.**
 | `src/redact.rs`, `src/secret.rs` | Keeping passwords out of the output and logs |
 | `src/profiles.rs`, `src/storage.rs`, `src/protect.rs` | Profiles in the encrypted settings file |
 | `src/credentials.rs` | Passwords that version 0.1.0 kept in Windows |
+| `src/update.rs`, `src/https.rs` | Finding, checking and installing a new version |
 | `src/ui/` | The window |
 | `tests/` | Whole runs and window tests |
 
@@ -34,6 +35,7 @@ point a test at a real Oracle database.**
 - Passwords and the text of SQL tasks never appear in the output or the logs.
 - Every name is checked in `validate.rs` before it is used in SQL or in a parameter file.
 - The workflow itself refuses a risky run that was not confirmed. A check in the window is not enough.
+- An update is installed only from the official releases, after its checksum matches, and never during a run.
 - An export never changes the source database and never overwrites a file.
 
 ## Code style

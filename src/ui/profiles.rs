@@ -17,6 +17,10 @@ use crate::workflow::export;
 pub enum Next {
     Open(usize),
     Create,
+    /**
+     * Start the version that an update has downloaded.
+     */
+    Restart,
 }
 
 impl Shell {
@@ -113,7 +117,7 @@ impl Shell {
     /**
      * Go on to another profile, or ask first when this one has changes that are not saved.
      */
-    fn leave_profile(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn leave_profile(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
         if self.running().is_some() {
             return self.say("Wait until the run has ended, then change the profile.", cx);
         }
@@ -127,7 +131,7 @@ impl Shell {
     /**
      * Whether the screens differ from what is saved. The suggested export file name does not count.
      */
-    fn has_unsaved_changes(&self, cx: &Context<Self>) -> bool {
+    pub fn has_unsaved_changes(&self, cx: &Context<Self>) -> bool {
         let plain = |settings: &Settings| {
             let mut settings = settings.clone();
             settings.export.path.clear();
@@ -148,6 +152,7 @@ impl Shell {
                 self.use_profiles(profiles, cx);
             }
             Next::Create => self.open_name_dialog(None, "", window, cx),
+            Next::Restart => self.restart_updated(cx),
         }
     }
 

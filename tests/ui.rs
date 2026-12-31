@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use gpui::{Entity, ExternalPaths, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use oraflow::model::{Mode, Settings, SqlSource, SqlTask, Strategy};
 use oraflow::storage::{self, AppPaths};
-use oraflow::ui::{Shell, key_bindings};
+use oraflow::ui::{Shell, Update, key_bindings};
+use oraflow::update::{Updater, sha256};
 use oraflow::workflow::End;
 
 struct App<'a> {
@@ -192,6 +193,7 @@ fn controls_fit_at_every_window_size(cx: &mut TestAppContext) {
                 "by-import",
                 "export.db",
                 "save-connections",
+                "check-update",
             ],
         ),
         ("tab-tasks", &["add-task", "task-up-0", "task-edit-0", "task-delete-0"]),
@@ -690,4 +692,120 @@ fn long_task_text_does_not_move_the_buttons(cx: &mut TestAppContext) {
         assert!(bounds[1..].iter().all(|button| button.top() == bounds[1].top()), "{ids:?}");
         assert!(bounds[0].right() < bounds[1].left() && bounds[5].right() <= px(552.), "{ids:?}");
     }
+}
+
+/**
+ * Offer version 99.0.0 to the window, with a program file that it may replace. Returns that file.
+ */
+fn offer_update(app: &mut App) -> PathBuf {
+    let name = "oraflow-v99.0.0-windows-x64";
+    let source = app.dir.path().join("release");
+    fs::create_dir_all(source.join(name)).unwrap();
+    fs::write(source.join(name).join("oraflow.exe"), "MZ new").unwrap();
+    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/tar.exe");
+    let made = std::process::Command::new(tar).args(["-a", "-cf", "a.zip", name]).current_dir(&source).status();
+    assert!(made.unwrap().success());
+    let zip = fs::read(source.join("a.zip")).unwrap();
+    let answer = format!(
+        r###"{{"tag_name":"v99.0.0","body":"## Fixes\r\n\r\n- **Import:** faster","assets":[{{"name":"{name}.zip",
+        "size":{},"digest":"sha256:{}",
+        "browser_download_url":"https://github.com/hellojahid3/oraflow/releases/download/v99.0.0/{name}.zip"}}]}}"###,
+        zip.len(),
+        sha256(&zip).unwrap()
+    );
+    let exe = app.dir.path().join("oraflow.exe");
+    fs::write(&exe, "old").unwrap();
+    let fetch = move |url: &str, _: usize, progress: &mut dyn FnMut(usize) -> bool| {
+        if url.starts_with("https://api.github.com/") {
+            return Ok(answer.clone().into_bytes());
+        }
+        anyhow::ensure!(progress(zip.len()), "Cancelled.");
+        Ok(zip.clone())
+    };
+    let updater = Updater { fetch: std::sync::Arc::new(fetch), exe: exe.clone(), start: |_| Ok(()) };
+    app.shell.update(app.cx, |shell, cx| {
+        shell.updater = updater;
+        shell.check_for_update(false, cx);
+    });
+    app.wait("update", |shell| matches!(shell.update, Update::Available(_)));
+    exe
+}
+
+/**
+ * One click downloads, installs and restarts when nothing on the screens would be lost.
+ */
+#[gpui::test]
+fn one_click_installs_an_update(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    assert!(!app.shown("update-bar"));
+    let exe = offer_update(&mut app);
+    app.resize(560., 680.);
+    let bounds = ["update-later", "update-news", "update-start"].map(|id| app.cx.debug_bounds(id).unwrap());
+    assert!(bounds.iter().all(|button| button.top() == bounds[0].top() && button.right() <= px(552.)));
+    app.click("update-news");
+    assert!(app.shown("dialog"));
+    app.click("close-news");
+    app.click("update-start");
+    app.wait("restart", |shell| matches!(shell.update, Update::None));
+    assert_eq!(fs::read_to_string(exe).unwrap(), "MZ new");
+}
+
+/**
+ * Unsaved changes hold the restart back until the user has decided about them.
+ */
+#[gpui::test]
+fn an_update_never_drops_unsaved_changes(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    let exe = offer_update(&mut app);
+    app.click("tab-export");
+    app.write("ex.owners", "SALES");
+    app.click("update-start");
+    app.wait("download", |shell| matches!(shell.update, Update::Ready(..)));
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+    app.click("update-restart");
+    app.click("dialog-cancel");
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+    app.click("update-restart");
+    app.click("keep-changes");
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "MZ new");
+    assert_eq!(app.read(|shell| shell.profiles.current().settings.export.owners.clone()), "SALES");
+}
+
+/**
+ * An update waits for a run to end. The app does not restart in the middle of an import.
+ */
+#[gpui::test]
+fn an_update_waits_for_the_run(cx: &mut TestAppContext) {
+    let mut app = open("exists=HR\ntool=hang", cx, |_| {});
+    let exe = offer_update(&mut app);
+    app.type_passwords();
+    app.click("tab-import");
+    app.click("run-import");
+    app.click("start-run");
+    app.click("update-start");
+    app.wait("download", |shell| matches!(shell.update, Update::Ready(..)));
+    assert!(app.read(|shell| shell.running().is_some()));
+    app.click("update-restart");
+    assert!(!app.shown("dialog"));
+    assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+    app.shell.update(app.cx, |shell, _| shell.stop_run());
+    app.finish();
+}
+
+/**
+ * Without a connection the check at the start stays silent, and the button says what is wrong.
+ */
+#[gpui::test]
+fn a_failed_check_is_shown_only_when_asked(cx: &mut TestAppContext) {
+    let mut app = open("", cx, |_| {});
+    app.shell.update(app.cx, |shell, cx| {
+        shell.updater.fetch = std::sync::Arc::new(|_, _, _| anyhow::bail!("Cannot reach the server."));
+        shell.check_for_update(false, cx);
+    });
+    app.wait("answer", |shell| matches!(shell.update, Update::None));
+    assert!(!app.shown("toast") && !app.shown("update-bar"));
+    app.click("tab-connections");
+    app.click("check-update");
+    app.wait("answer", |shell| matches!(shell.update, Update::None));
+    assert!(app.shown("toast") && !app.shown("update-bar"));
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Updates inside the app: OraFlow looks for a new version when it starts, and one click downloads, checks and installs it.
+  It never restarts during a run or drops unsaved changes. The Connections tab shows the version and a button to check.
+
 ## 0.1.1 - 2026-12-29
 
 - Profiles: keep connections, passwords, options and SQL tasks for several databases or projects, and switch between

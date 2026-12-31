@@ -92,6 +92,7 @@ impl Shell {
             export.push(self.account_fields(2, fields, p, window, cx));
         }
         cards.push(self.account_card(2, export, p, cx));
+        cards.push(self.version_card(p, cx));
 
         let save = any(button(
             "save-connections",

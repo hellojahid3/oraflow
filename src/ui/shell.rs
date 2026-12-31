@@ -12,12 +12,14 @@ use super::dialogs::Dialog;
 use super::run::RunView;
 use super::text_field::{self, Edited, TextField};
 use super::theme::{EDGE, GAP, Palette, RADIUS};
+use super::update::Update;
 use super::widgets::{self, Look, Mark, Scroller, Tone, any, button, icon, note, small, step_row, with_icon};
 use crate::model::{Mode, Settings};
 use crate::oracle::Tool;
 use crate::profiles::Profiles;
 use crate::secret::Secret;
 use crate::storage::{self, AppPaths};
+use crate::update::Updater;
 use crate::workflow::import::{self, DumpInfo};
 use crate::workflow::{self, Confirmation, Job, Kind, LOW_SPACE, Passwords, export};
 
@@ -127,6 +129,8 @@ pub struct Shell {
     pub space: Option<(PathBuf, u64, u64)>,
     pub tools: [Check; 3],
     pub tests: [Check; 3],
+    pub update: Update,
+    pub updater: Updater,
     toast: Option<SharedString>,
     toast_timer: Task<()>,
     font: SharedString,
@@ -170,6 +174,8 @@ impl Shell {
             space: None,
             tools: Default::default(),
             tests: Default::default(),
+            update: Update::default(),
+            updater: Updater::default(),
             toast: None,
             toast_timer: Task::ready(()),
             font: font.into(),
@@ -903,6 +909,7 @@ impl Render for Shell {
                 }
             }))
             .child(self.navigation(p, cx))
+            .children(self.update_bar(p, cx))
             .child(page)
             .children(dialog)
             .children(self.toast.clone().map(|text| {
