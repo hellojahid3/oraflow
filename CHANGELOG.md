@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-31
 
 - Retry after a failure. The checks run again, then the import goes on at the step that failed. You can correct a SQL task
   first, and tasks that are done are not repeated. An import that recreates its user starts again with an empty user, and a
