@@ -58,6 +58,19 @@ Data Pump files (`expdp` and `impdp`) are not supported.
 
 The program is not signed, so Windows may show an "Unknown publisher" warning the first time.
 
+## Updates
+
+OraFlow asks GitHub for the latest release each time it starts. When there is a newer one, a bar under the tabs offers
+it, and the cog at the right of the tabs gets a dot. **Update** downloads it while you go on working, checks its SHA-256
+checksum, and starts the new version. If a run is going on or something is not saved, OraFlow waits until you press
+**Restart now**. Your `oraflow.dat` is not touched.
+
+Without internet access nothing is shown. The cog opens your version and a **Check for updates** button.
+**What's new** shows what a new version changes. Version 0.1.1 and older have no updater, so replace `oraflow.exe`
+yourself once.
+
+If a new version does not open, delete `oraflow.exe` and rename `oraflow.old` beside it to `oraflow.exe`.
+
 ## Quick start
 
 1. Open **Connections**. OraFlow looks for the Oracle tools on `PATH`; choose them yourself if they are not found.

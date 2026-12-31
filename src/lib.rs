@@ -1,5 +1,6 @@
 pub mod credentials;
 pub mod elevate;
+pub mod https;
 pub mod model;
 pub mod oracle;
 pub mod process;
@@ -9,5 +10,6 @@ pub mod redact;
 pub mod secret;
 pub mod storage;
 pub mod ui;
+pub mod update;
 pub mod validate;
 pub mod workflow;

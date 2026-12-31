@@ -8,7 +8,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 /**
  * Given to the new copy, so that it never starts another one.
  */
-const STARTED: &str = "--as-admin";
+pub const STARTED: &str = "--as-admin";
 
 /**
  * Start a copy of this app with administrator rights and say whether it started. Windows asks the user first.
